@@ -1064,7 +1064,7 @@ gamesRouter.post(
   quotaGate,
   async (req: Request, res: Response) => {
     try {
-      const { message, messages, history, overallMode, mode, manualContext, context, imageBase64 } = req.body || {};
+      const { message, messages, history, overallMode, mode, manualContext, context, imageBase64, imageMimeType } = req.body || {};
 
       let promptText = typeof message === 'string' ? message : '';
       let rawHistory: Array<{ role: 'user' | 'model' | 'assistant'; text: string }> = Array.isArray(history) ? history : [];
@@ -1086,7 +1086,26 @@ gamesRouter.post(
       const activeMode = overallMode || mode;
       const activeContext = manualContext || context;
 
-      if (!promptText && !imageBase64) {
+      // Normalize history entries ({role, content|text}) and cap to last 10
+      const safeHistory = rawHistory.slice(-10).map((h: any) => ({
+        role: (h.role === 'model' || h.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant' | 'model',
+        text: String(h.text ?? h.content ?? '').slice(0, 4000),
+      }));
+      const MAX_IMAGE_B64_LEN = 4_200_000; // ~3MB binary as base64
+      const safeImage = typeof imageBase64 === 'string' && imageBase64.length <= MAX_IMAGE_B64_LEN
+        ? imageBase64
+        : undefined;
+      if (imageBase64 && !safeImage) {
+        return res.status(413).json({
+          error: 'IMAGE_TOO_LARGE',
+          message: 'Image payload exceeds the 3MB limit.',
+        });
+      }
+      const safeMime = typeof imageMimeType === 'string' && /^image\/(png|jpe?g|webp)$/.test(imageMimeType)
+        ? imageMimeType
+        : undefined;
+
+      if (!promptText && !safeImage) {
         return res.status(400).json({
           error: 'INVALID_REQUEST',
           message: 'A message or image is required.',
@@ -1095,8 +1114,9 @@ gamesRouter.post(
 
       const reply = await generateVaultResponse(
         promptText || 'Check out this image.',
-        rawHistory,
-        imageBase64,
+        safeHistory,
+        safeImage,
+        safeMime,
         { mode: activeMode, context: activeContext }
       );
 

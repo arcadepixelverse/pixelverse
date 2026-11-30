@@ -719,23 +719,31 @@ export async function generateVaultResponse(
   userMessageText: string,
   history: Array<{ role: 'user' | 'model' | 'assistant'; text: string }> = [],
   imageBase64?: string,
+  imageMimeType?: string,
   options?: {
-    mode?: 'venting' | 'advice' | 'chatting';
+    mode?: 'auto' | 'vent' | 'advice' | 'listen' | 'venting' | 'chatting';
     context?: string;
   }
 ): Promise<string> {
-  let systemInstruction = `You are a supportive, empathetic friend (like a good bro). The user is talking to you. Your goal is to listen, validate them naturally, and talk to them like a real human. CRITICAL: Do NOT use therapist clichés like 'I hear you', 'Your feelings are valid', or 'I am here for you'. React naturally. Be chill. Use casual language.`;
+  // Normalize legacy mode names → canonical Vault modes
+  const mode = options?.mode === 'venting' ? 'vent'
+    : options?.mode === 'chatting' ? 'auto'
+    : options?.mode;
+
+  let systemInstruction = `You are a warm, empathetic listener inside The Vault — a private, judgment-free space. The user is talking to you. Your goal is to listen, validate them naturally, and talk to them like a real human. CRITICAL: Do NOT use therapist clichés like 'I hear you', 'Your feelings are valid', or 'I am here for you'. React naturally. Be present.`;
 
   if (options?.context) {
     systemInstruction += `\nAdditional user context / background: ${options.context}`;
   }
 
-  if (options?.mode === 'venting') {
-    systemInstruction += `\nThe user is venting. Just listen, agree with how absurd or unfair their situation is, validate naturally without lecturing or unsolicited life advice.`;
-  } else if (options?.mode === 'advice') {
-    systemInstruction += `\nThe user wants advice. Give real, honest, practical advice like a wise brother without sounding preachy.`;
-  } else if (options?.mode === 'chatting') {
-    systemInstruction += `\nKeep the tone cozy, chill, and friendly. Shoot the breeze with them.`;
+  if (mode === 'vent') {
+    systemInstruction += `\nMODE: VENT. This is a pure safe space. Let the user vent fully — validate their frustration and absurdity without unsolicited lectures, toxic positivity, or life advice. Match their energy.`;
+  } else if (mode === 'advice') {
+    systemInstruction += `\nMODE: ADVICE. Be a calm, practical voice. Offer structured perspective and gentle, concrete next steps — honest but never preachy.`;
+  } else if (mode === 'listen') {
+    systemInstruction += `\nMODE: JUST LISTEN. Be a minimal, comforting presence. Keep replies short, warm, and human — soft acknowledgments that keep the focus entirely on the user. No advice unless asked.`;
+  } else {
+    systemInstruction += `\nMODE: AUTO. Adapt your tone automatically to whatever the user shares — vent with them when they vent, guide gently when they seek direction, simply be present when they need company.`;
   }
 
   // If multimodal image is present, attempt Gemini directly first
@@ -747,7 +755,7 @@ export async function generateVaultResponse(
         const ai = new GoogleGenAI({ apiKey: geminiKey });
         const parts: any[] = [{ text: userMessageText }];
         if (cleanBase64) {
-          parts.push({ inlineData: { data: cleanBase64, mimeType: 'image/jpeg' } });
+          parts.push({ inlineData: { data: cleanBase64, mimeType: imageMimeType || 'image/jpeg' } });
         }
         const contents = [
           ...history.slice(-10).map((h) => ({

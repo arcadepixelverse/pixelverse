@@ -17,7 +17,7 @@ export interface VaultMessage {
 
 export type ColorPreset = 'sunset' | 'cyberpunk' | 'ocean' | 'forest'
 export type ContextMode = 'automatic' | 'manual'
-export type OverallMode = 'venting' | 'advice' | 'chatting'
+export type OverallMode = 'auto' | 'vent' | 'advice' | 'listen'
 
 interface PresetConfig {
   name: ColorPreset
@@ -90,12 +90,21 @@ const DEFAULT_WELCOME_MESSAGE: VaultMessage = {
   timestamp: 'Just now',
 }
 
+const VAULT_MODES: { id: OverallMode; label: string; icon: string }[] = [
+  { id: 'auto', label: 'AUTO', icon: '✨' },
+  { id: 'vent', label: 'VENT', icon: '🌧️' },
+  { id: 'advice', label: 'ADVICE', icon: '🧭' },
+  { id: 'listen', label: 'JUST LISTEN', icon: '🎧' },
+]
+
 export function Vault() {
-  const { isOwner } = useAuth()
+  const { isOwner, user } = useAuth()
+  const vaultUserId = user?.id || 'anon'
+  const historyKey = `pixelverse_vault_history_${vaultUserId}`
   // ── Persistent State ────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<VaultMessage[]>(() => {
     try {
-      const saved = localStorage.getItem('vault_history')
+      const saved = localStorage.getItem(historyKey)
       if (saved) {
         const parsed = JSON.parse(saved)
         if (Array.isArray(parsed) && parsed.length > 0) {
@@ -129,7 +138,7 @@ export function Vault() {
   })
 
   const [overallMode, setOverallMode] = useState<OverallMode>(() => {
-    return (localStorage.getItem('vault_overall_mode') as OverallMode) || 'venting'
+    return (localStorage.getItem('vault_overall_mode') as OverallMode) || 'auto'
   })
 
   // Interactive UI state
@@ -137,6 +146,7 @@ export function Vault() {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [inputVal, setInputVal] = useState('')
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
+  const [selectedImageMime, setSelectedImageMime] = useState<string | null>(null)
   const [isTyping, setIsTyping] = useState(false)
 
   // Verify live game kill switch status on mount
@@ -176,11 +186,11 @@ export function Vault() {
   // ── LocalStorage Synchronizers ─────────────────────────────────────────────
   useEffect(() => {
     try {
-      localStorage.setItem('vault_history', JSON.stringify(messages))
+      localStorage.setItem(historyKey, JSON.stringify(messages))
     } catch (e) {
-      console.warn('Failed to save vault_history:', e)
+      console.warn('Failed to save vault history:', e)
     }
-  }, [messages])
+  }, [messages, historyKey])
 
   useEffect(() => {
     localStorage.setItem('vault_preset', preset)
@@ -197,6 +207,13 @@ export function Vault() {
   useEffect(() => {
     localStorage.setItem('vault_overall_mode', overallMode)
   }, [overallMode])
+
+  // Migrate legacy mode values stored by older builds
+  useEffect(() => {
+    const legacy = localStorage.getItem('vault_overall_mode')
+    if (legacy === 'venting') setOverallMode('vent')
+    else if (legacy === 'chatting') setOverallMode('auto')
+  }, [])
 
   // Auto-scroll to bottom of chat
   const scrollToBottom = () => {
@@ -237,17 +254,18 @@ export function Vault() {
       ? imageToSend.replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim()
       : undefined
 
-    const last6Messages = nextMessages.slice(-6).map((m) => ({
-      sender: m.sender,
-      role: m.sender === 'user' ? 'user' : 'model',
-      text: m.text,
+    const last10Messages = nextMessages.slice(-10).map((m) => ({
+      role: (m.sender === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+      content: m.text,
     }))
 
     const payload = {
-      messages: last6Messages,
-      overallMode,
+      message: trimmed || 'Check out this image.',
+      mode: overallMode,
+      history: last10Messages,
       manualContext: contextMode === 'manual' ? manualContext : undefined,
       imageBase64: cleanBase64,
+      imageMimeType: selectedImageMime || undefined,
     }
 
     try {
@@ -300,23 +318,45 @@ export function Vault() {
     }
   }
 
-  // Handle image upload from file picker
+  // Handle image upload: compress/resize via canvas when >1.5MB
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (file) {
-      const reader = new FileReader()
-      reader.onload = () => {
-        setSelectedImage(reader.result as string)
-      }
-      reader.readAsDataURL(file)
+    if (!file) return
+    const finish = (dataUrl: string, mime: string) => {
+      setSelectedImage(dataUrl)
+      setSelectedImageMime(mime)
     }
+    const COMPRESS_THRESHOLD = 1.5 * 1024 * 1024
+    if (file.size <= COMPRESS_THRESHOLD) {
+      const reader = new FileReader()
+      reader.onload = () => finish(reader.result as string, file.type || 'image/jpeg')
+      reader.readAsDataURL(file)
+      return
+    }
+    // Large image → downscale on canvas to keep payloads Render-safe
+    const img = new Image()
+    const url = URL.createObjectURL(file)
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      const MAX_DIM = 1280
+      const scale = Math.min(1, MAX_DIM / Math.max(img.width, img.height))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(img.width * scale)
+      canvas.height = Math.round(img.height * scale)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) return
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+      finish(canvas.toDataURL('image/jpeg', 0.82), 'image/jpeg')
+    }
+    img.onerror = () => URL.revokeObjectURL(url)
+    img.src = url
   }
 
   // Clear chat history
   const handleClearHistory = () => {
     if (window.confirm('Clear all secrets from The Vault? This cannot be undone.')) {
       setMessages([DEFAULT_WELCOME_MESSAGE])
-      localStorage.removeItem('vault_history')
+      localStorage.removeItem(historyKey)
     }
   }
 
@@ -387,16 +427,26 @@ export function Vault() {
                 <h1 className="text-sm sm:text-base font-black tracking-widest uppercase text-white drop-shadow-sm">
                   THE VAULT
                 </h1>
-                <span
-                  className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider transition-colors duration-500"
-                  style={{
-                    background: activePreset.badgeBg,
-                    border: `1px solid ${activePreset.badgeBorder}`,
-                    color: activePreset.accent,
-                  }}
-                >
-                  {overallMode}
-                </span>
+                {/* Mode pill selector */}
+                <div className="flex items-center gap-1 rounded-full border border-white/10 bg-black/30 p-0.5">
+                  {VAULT_MODES.map((m) => {
+                    const active = overallMode === m.id
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setOverallMode(m.id)}
+                        title={m.label}
+                        className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                          active ? 'text-black' : 'text-white/40 hover:text-white/80'
+                        }`}
+                        style={active ? { background: activePreset.accent } : {}}
+                      >
+                        {m.label}
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
               <p className="text-[11px] text-white/50 tracking-wide font-normal">
                 Your secrets are safe here.
@@ -617,7 +667,7 @@ export function Vault() {
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/png, image/jpeg, image/webp"
               onChange={handleImageUpload}
               className="hidden"
             />
@@ -642,10 +692,12 @@ export function Vault() {
               value={inputVal}
               onChange={(e) => setInputVal(e.target.value)}
               placeholder={
-                overallMode === 'venting'
+                overallMode === 'vent'
                   ? 'Speak freely... what is weighing on you?'
                   : overallMode === 'advice'
                   ? 'Describe what you need guidance with...'
+                  : overallMode === 'listen'
+                  ? 'I am just here with you...'
                   : 'Share whatever is on your mind...'
               }
               className="flex-1 bg-transparent px-3 py-2 text-sm text-white placeholder-white/30 focus:outline-none"
@@ -826,12 +878,8 @@ export function Vault() {
                 <label className="block text-xs font-mono font-bold uppercase tracking-wider text-white/70 mb-2">
                   3. Overall Mode
                 </label>
-                <div className="grid grid-cols-3 gap-2">
-                  {[
-                    { id: 'venting', label: 'Venting', icon: '🌧️', desc: 'Raw emotional release' },
-                    { id: 'advice', label: 'Advice', icon: '🧭', desc: 'Gentle constructive reframing' },
-                    { id: 'chatting', label: 'Just Chatting', icon: '☕', desc: 'Cozy conversational presence' },
-                  ].map((m) => {
+                <div className="grid grid-cols-4 gap-2">
+                  {VAULT_MODES.map((m) => {
                     const isSelected = overallMode === m.id
                     return (
                       <button
@@ -854,7 +902,6 @@ export function Vault() {
                       >
                         <span className="text-lg">{m.icon}</span>
                         <span className="text-xs font-bold text-white">{m.label}</span>
-                        <span className="text-[9px] text-white/40 leading-tight">{m.desc}</span>
                       </button>
                     )
                   })}
