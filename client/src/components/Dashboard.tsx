@@ -2,7 +2,8 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { useNavigate, Link } from 'react-router-dom'
 import { GameCard } from './GameCard'
-import { OrbConfirmModal } from './OrbConfirmModal'
+import { GameLaunchModal } from './GameLaunchModal'
+import { getGameBriefing, isBriefingSkipped, type GameCostType } from '../data/gameBriefings'
 import { useAuth } from '../context/AuthContext'
 import { Leaderboard } from './Leaderboard'
 import { SfxToggle } from './SfxToggle'
@@ -167,11 +168,23 @@ const GAMES: GameDef[] = [
 
 // ── Dashboard ─────────────────────────────────────────────────────────────────
 
+/** Launch cost gating — briefing data is the source of truth; GameDef.orbCost is the fallback. */
+function resolveCostType(game: GameDef): GameCostType {
+  const briefing = getGameBriefing(game.id)
+  if (briefing) return briefing.costType
+  return game.orbCost === 'ORB' ? 'ORB' : 'UNLIMITED'
+}
+
+interface PendingLaunch {
+  game: GameDef
+  startAt: 'briefing' | 'confirm'
+}
+
 export function Dashboard() {
   const { user, usedOrbs, remainingOrbs, signOut, refreshUsage, isVip, isOwner, dailyLimit, username, setUsername } = useAuth()
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false)
   const [gameStatus, setGameStatus] = useState<Record<string, boolean>>({})
-  const [pendingOrbGame, setPendingOrbGame] = useState<GameDef | null>(null)
+  const [pendingLaunch, setPendingLaunch] = useState<PendingLaunch | null>(null)
   const [showVipInfo, setShowVipInfo] = useState(false)
   const [isEditingUsername, setIsEditingUsername] = useState(false)
   const [newUsername, setNewUsername] = useState('')
@@ -213,20 +226,23 @@ export function Dashboard() {
       return
     }
 
-    // Supreme Owner gets 1-click instant launch (bypasses typing confirmation)
-    if (isOwner) {
-      playClick()
-      navigate(game.href)
+    const isOrb = resolveCostType(game) === 'ORB'
+    const skipped = isBriefingSkipped(game.id)
+
+    playClick()
+
+    // Returning players who opted out of the briefing: UNLIMITED games launch
+    // immediately, ORB games jump straight to the Orb Confirmation Gate.
+    if (skipped) {
+      if (!isOrb) {
+        navigate(game.href)
+        return
+      }
+      setPendingLaunch({ game, startAt: 'confirm' })
       return
     }
 
-    if (game.orbCost === 'ORB') {
-      playClick()
-      setPendingOrbGame(game)
-      return
-    }
-    playClick()
-    navigate(game.href)
+    setPendingLaunch({ game, startAt: 'briefing' })
   }
 
   const handleSaveUsername = async (e?: React.FormEvent) => {
@@ -524,6 +540,7 @@ export function Dashboard() {
             // Owner test mode: kill-switched games stay playable with a warning badge
             const ownerTest = isKillSwitched && isOwner && !game.disabled
             const effectiveHref = game.id === 'vault' && isOwner ? '/games/vault' : game.href
+            const costType = resolveCostType(game)
             return (
               <GameCard
                 key={game.id}
@@ -536,8 +553,8 @@ export function Dashboard() {
                   : game.disabled && !isOwner ? 'Coming Soon'
                   : isOffline ? 'OFFLINE' : undefined
                 }
-                costBadge={game.orbCost === 'ORB' ? '1 ORB' : 'UNLIMITED // FREE PLAY'}
-                onLaunch={game.orbCost === 'ORB' ? () => setPendingOrbGame(game) : undefined}
+                costBadge={costType === 'ORB' ? '1 ORB' : 'UNLIMITED // FREE PLAY'}
+                onLaunch={() => launchGame(game)}
               />
             )
           })}
@@ -555,19 +572,24 @@ export function Dashboard() {
         </motion.p>
       </main>
 
-      {/* ── Orb spend confirmation gate (API-powered games) ── */}
-      {pendingOrbGame && (
-        <OrbConfirmModal
-          gameTitle={pendingOrbGame.title}
-          gameIcon={pendingOrbGame.icon}
+      {/* ── Mission Briefing → Orb Launch Gate (all games) ── */}
+      {pendingLaunch && (
+        <GameLaunchModal
+          key={pendingLaunch.game.id}
+          gameId={pendingLaunch.game.id}
+          gameTitle={pendingLaunch.game.title}
+          gameIcon={pendingLaunch.game.icon}
+          href={pendingLaunch.game.href!}
+          costType={resolveCostType(pendingLaunch.game)}
           isVip={isVip}
+          isOwner={isOwner}
           remainingOrbs={remaining}
           dailyLimit={dailyLimit}
-          onClose={() => setPendingOrbGame(null)}
-          onConfirm={() => {
-            const g = pendingOrbGame
-            setPendingOrbGame(null)
-            navigate(g.href!)
+          startAt={pendingLaunch.startAt}
+          onClose={() => setPendingLaunch(null)}
+          onLaunch={(href) => {
+            setPendingLaunch(null)
+            navigate(href)
           }}
         />
       )}
