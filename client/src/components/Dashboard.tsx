@@ -3,12 +3,13 @@ import { motion } from 'framer-motion'
 import { useNavigate, Link } from 'react-router-dom'
 import { GameCard } from './GameCard'
 import { GameLaunchModal } from './GameLaunchModal'
+import { WelcomeShowcaseModal } from './WelcomeShowcaseModal'
 import { getGameBriefing, isBriefingSkipped, type GameCostType } from '../data/gameBriefings'
 import { useAuth } from '../context/AuthContext'
 import { Leaderboard } from './Leaderboard'
 import { SfxToggle } from './SfxToggle'
 import { apiFetch } from '../lib/apiClient'
-import { playClick, playError } from '../lib/soundEngine'
+import { playClick, playError, playHover } from '../lib/soundEngine'
 
 const ADMIN_EMAILS = [
   (import.meta.env.VITE_ADMIN_EMAIL || '').trim().toLowerCase(),
@@ -183,6 +184,8 @@ interface PendingLaunch {
 export function Dashboard() {
   const { user, usedOrbs, remainingOrbs, signOut, refreshUsage, isVip, isOwner, dailyLimit, username, setUsername } = useAuth()
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState(false)
+  const [isShowcaseOpen, setIsShowcaseOpen] = useState(false)
+  const [handleCopied, setHandleCopied] = useState(false)
   const [gameStatus, setGameStatus] = useState<Record<string, boolean>>({})
   const [pendingLaunch, setPendingLaunch] = useState<PendingLaunch | null>(null)
   const [showVipInfo, setShowVipInfo] = useState(false)
@@ -210,6 +213,37 @@ export function Dashboard() {
       })
       .catch((err) => console.warn('Could not fetch live game status:', err))
   }, [])
+
+  // Auto-open the feature showcase once per new browser session / fresh login
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem('pixelverse_welcome_seen') !== 'true') {
+        setIsShowcaseOpen(true)
+      }
+    } catch {
+      /* sessionStorage unavailable — skip auto-open */
+    }
+  }, [])
+
+  const closeShowcase = () => {
+    try {
+      sessionStorage.setItem('pixelverse_welcome_seen', 'true')
+    } catch {
+      /* ignore */
+    }
+    setIsShowcaseOpen(false)
+  }
+
+  const copyBotHandle = async () => {
+    try {
+      await navigator.clipboard.writeText('@genAI_API_bot')
+      setHandleCopied(true)
+      playClick()
+      window.setTimeout(() => setHandleCopied(false), 1800)
+    } catch {
+      /* clipboard unavailable — ignore */
+    }
+  }
 
   // Remaining ORBS for the day (used by the energy bar + hotkeys)
   const remaining = isOwner
@@ -415,6 +449,19 @@ export function Dashboard() {
             )
           )}
 
+          {/* System tour / feature showcase */}
+          <button
+            type="button"
+            onClick={() => {
+              playClick()
+              setIsShowcaseOpen(true)
+            }}
+            className="flex items-center gap-1.5 text-xs font-mono font-bold tracking-wider px-3.5 py-1.5 rounded-full transition-all bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 hover:border-cyan-500/60 cursor-pointer shadow-[0_0_12px_rgba(0,245,255,0.12)] hover:shadow-[0_0_18px_rgba(0,245,255,0.25)]"
+            title="Reopen the Pixelverse feature showcase"
+          >
+            [ ? SYSTEM TOUR ]
+          </button>
+
           {/* Leaderboard button */}
           <button
             type="button"
@@ -560,6 +607,91 @@ export function Dashboard() {
           })}
         </div>
 
+        {/* ── From the Creator's Lab ── */}
+        <section className="w-full max-w-6xl mt-16 rounded-2xl border border-cyan-400/15 bg-white/[0.02] p-6 sm:p-8">
+          <p className="text-[10px] font-mono uppercase tracking-[0.3em] text-cyan-300/70">
+            // FROM THE CREATOR&apos;S LAB
+          </p>
+          <p className="mt-2 text-sm italic text-white/45 leading-relaxed">
+            Built solo from scratch by a 15-year-old developer — launched on his birthday.
+          </p>
+
+          <div className="mt-6 grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* StudyForge */}
+            <div className="rounded-xl border border-white/10 bg-black/30 p-5 flex flex-col gap-3">
+              <div>
+                <h3 className="text-base font-bold text-white tracking-tight">StudyForge</h3>
+                <p className="mt-0.5 text-[10px] font-mono uppercase tracking-widest text-cyan-300/70">
+                  FULL-STACK STUDENT STUDY HUB
+                </p>
+              </div>
+              <p className="text-sm text-white/55 leading-relaxed flex-1">
+                A dedicated study platform engineered to help students organize revision, test
+                themselves, and level up faster.
+              </p>
+              <a
+                href="https://studyforgeee.vercel.app"
+                target="_blank"
+                rel="noopener noreferrer"
+                onMouseEnter={playHover}
+                className="inline-flex items-center justify-center rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2.5 font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-cyan-300 transition hover:bg-cyan-400/20"
+              >
+                [ LAUNCH STUDYFORGE ↗ ]
+              </a>
+            </div>
+
+            {/* GenAI Telegram Bot */}
+            <div className="rounded-xl border border-white/10 bg-black/30 p-5 flex flex-col gap-3">
+              <div>
+                <h3 className="text-base font-bold text-white tracking-tight">GenAI Telegram Bot</h3>
+                <p className="mt-0.5 text-[10px] font-mono uppercase tracking-widest text-cyan-300/70">
+                  POCKET AI ASSISTANT ON TELEGRAM
+                </p>
+              </div>
+              <p className="text-sm text-white/55 leading-relaxed flex-1">
+                Fast, multi-feature AI intelligence accessible right inside your Telegram chats.
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <a
+                  href="https://t.me/genAI_API_bot"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onMouseEnter={playHover}
+                  className="inline-flex items-center justify-center rounded-lg border border-cyan-400/30 bg-cyan-400/10 px-4 py-2.5 font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-cyan-300 transition hover:bg-cyan-400/20"
+                >
+                  [ OPEN @genAI_API_bot ↗ ]
+                </a>
+                <button
+                  type="button"
+                  onClick={copyBotHandle}
+                  title="Copy bot handle"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/[0.04] px-3 py-2.5 font-mono text-[11px] font-bold text-white/60 transition hover:text-white hover:border-white/30 cursor-pointer"
+                >
+                  {handleCopied ? 'COPIED ✓' : '@genAI_API_bot'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Direct feedback callout */}
+          <div className="mt-5 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] p-4 sm:p-5">
+            <p className="text-[13px] text-white/65 leading-relaxed">
+              Got feedback, a bug report, a feature idea, or want to connect with the creator? Use
+              the built-in{' '}
+              <span className="text-amber-300 font-semibold">Feedback System on StudyForge</span> (
+              <a
+                href="https://studyforgeee.vercel.app"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-amber-300/90 underline decoration-amber-400/40 underline-offset-2 hover:text-amber-200"
+              >
+                studyforgeee.vercel.app
+              </a>
+              ) — the creator personally reads and replies to every single message.
+            </p>
+          </div>
+        </section>
+
         {/* ── Footer note ── */}
         <motion.p
           className="mt-16 text-xs tracking-wider"
@@ -593,6 +725,9 @@ export function Dashboard() {
           }}
         />
       )}
+
+      {/* ── Welcome / Feature Showcase (auto once per session + SYSTEM TOUR) ── */}
+      <WelcomeShowcaseModal isOpen={isShowcaseOpen} onClose={closeShowcase} />
 
       {/* ── Custom Username Modal ── */}
       {isEditingUsername && (
