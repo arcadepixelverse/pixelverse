@@ -87,6 +87,8 @@ export default function AdminConsole() {
   const [users, setUsers] = useState<any[]>([])
   const [diagnostics, setDiagnostics] = useState<any>(null)
   const [apiReport, setApiReport] = useState<any>(null)
+  const [vaultQuota, setVaultQuota] = useState<any>(null)
+  const [isVaultQuotaRefreshing, setIsVaultQuotaRefreshing] = useState(false)
   const [livePing, setLivePing] = useState<any[] | null>(null)
   const [auditLogs, setAuditLogs] = useState<any[]>([])
   const [activityFeed, setActivityFeed] = useState<any[]>([])
@@ -222,6 +224,14 @@ export default function AdminConsole() {
         if (lightData?.games) setQaLightCheck(lightData.games)
       } catch (err: any) {
         console.warn('[AdminConsole] QA Light Check fetch notice:', err)
+      }
+
+      // 9. Vault AI quota status (read-only subsystem telemetry)
+      try {
+        const vaultData = await safeFetchJson('/api/admin/vault/quota-status')
+        if (vaultData) setVaultQuota(vaultData)
+      } catch (err: any) {
+        console.warn('[AdminConsole] Vault quota fetch notice:', err)
       }
 
       if (caughtErrors.length > 0) {
@@ -471,6 +481,23 @@ export default function AdminConsole() {
       showBanner(err.message || 'Ping failed', true)
     } finally {
       setIsPinging(false)
+    }
+  }
+
+  // ── Refresh Vault AI quota telemetry (read-only, manual) ──
+  const refreshVaultQuota = async () => {
+    playClick()
+    setIsVaultQuotaRefreshing(true)
+    try {
+      const data = await safeFetchJson('/api/admin/vault/quota-status')
+      if (data) {
+        setVaultQuota(data)
+        showBanner('Vault quota telemetry refreshed')
+      }
+    } catch (err: any) {
+      showBanner(err.message || 'Vault quota refresh failed', true)
+    } finally {
+      setIsVaultQuotaRefreshing(false)
     }
   }
 
@@ -1379,6 +1406,134 @@ export default function AdminConsole() {
                         </div>
                       )}
                     </div>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* ── Vault AI Usage (Part 4: Vault quota subsystem, read-only) ── */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-zinc-500 text-[10px] uppercase font-bold tracking-wider">
+                  VAULT AI USAGE // SUBSYSTEM TELEMETRY
+                </div>
+                <div className="text-[10px] text-zinc-600 mt-0.5">
+                  Read-only snapshot of the Vault provider budgets, circuit breakers, and daily message volume.
+                </div>
+              </div>
+              <button
+                onClick={refreshVaultQuota}
+                disabled={isVaultQuotaRefreshing}
+                className="px-3 py-1.5 rounded bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 font-bold transition cursor-pointer disabled:opacity-50 text-xs"
+              >
+                {isVaultQuotaRefreshing ? 'REFRESHING...' : '[ REFRESH VAULT QUOTA ]'}
+              </button>
+            </div>
+
+            {/* Today's Vault message stats */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="p-3 rounded-lg bg-zinc-900/60 border border-zinc-800">
+                <div className="text-zinc-500 text-[10px] uppercase tracking-wider font-bold mb-1">
+                  VAULT MESSAGES TODAY
+                </div>
+                <div className="text-lg font-black text-cyan-400">
+                  {(vaultQuota?.vaultUsersToday?.totalMessagesLogged ?? 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-zinc-900/60 border border-zinc-800">
+                <div className="text-zinc-500 text-[10px] uppercase tracking-wider font-bold mb-1">
+                  UNIQUE VAULT USERS TODAY
+                </div>
+                <div className="text-lg font-black text-emerald-400">
+                  {(vaultQuota?.vaultUsersToday?.uniqueUsersToday ?? 0).toLocaleString()}
+                </div>
+              </div>
+            </div>
+
+            {/* Per-provider budgets */}
+            <div className="space-y-3 pt-1">
+              {(
+                vaultQuota?.providers || [
+                  { name: 'groq', requestsUsedToday: 0, dailySafeLimit: 0, cooldownUntil: null },
+                  { name: 'gemini', requestsUsedToday: 0, dailySafeLimit: 0, visionUsedToday: 0, visionDailySafeLimit: 0, cooldownUntil: null },
+                  { name: 'openrouter', requestsUsedToday: 0, dailySafeLimit: 0, cooldownUntil: null },
+                ]
+              ).map((prov: any) => {
+                const pct =
+                  prov.dailySafeLimit > 0
+                    ? Math.min(100, Math.round((prov.requestsUsedToday / prov.dailySafeLimit) * 100))
+                    : 0
+                const barColor = pct >= 90 ? 'bg-rose-500' : pct >= 70 ? 'bg-amber-400' : 'bg-emerald-500'
+                const textColor = pct >= 90 ? 'text-rose-400' : pct >= 70 ? 'text-amber-400' : 'text-emerald-400'
+
+                const cooling =
+                  prov.cooldownUntil && new Date(prov.cooldownUntil).getTime() > Date.now()
+
+                const visionPct =
+                  prov.visionDailySafeLimit > 0
+                    ? Math.min(100, Math.round((prov.visionUsedToday / prov.visionDailySafeLimit) * 100))
+                    : 0
+                const visionBarColor = visionPct >= 90 ? 'bg-rose-500' : visionPct >= 70 ? 'bg-amber-400' : 'bg-emerald-500'
+                const visionTextColor = visionPct >= 90 ? 'text-rose-400' : visionPct >= 70 ? 'text-amber-400' : 'text-emerald-400'
+
+                return (
+                  <div
+                    key={prov.name}
+                    className="p-3.5 rounded-lg bg-zinc-900/60 border border-zinc-800 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-zinc-200 uppercase tracking-wide">
+                        {String(prov.name).toUpperCase()}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        {cooling && (
+                          <span className="text-[9px] px-1.5 py-0.5 rounded font-bold bg-rose-500/15 text-rose-400 border border-rose-500/30">
+                            COOLING DOWN until{' '}
+                            {new Date(prov.cooldownUntil).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        )}
+                        <span className={`text-[10px] font-mono font-bold ${textColor}`}>
+                          {prov.requestsUsedToday.toLocaleString()} / {prov.dailySafeLimit.toLocaleString()}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Main request budget bar */}
+                    <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden">
+                      <div
+                        className={`${barColor} h-full rounded-full transition-all duration-300`}
+                        style={{ width: `${Math.max(2, pct)}%` }}
+                      />
+                    </div>
+                    <div className="text-[10px] text-zinc-500">
+                      {pct}% of daily safe limit used
+                    </div>
+
+                    {/* Gemini vision sub-budget */}
+                    {prov.name === 'gemini' && (
+                      <div className="space-y-1.5 pt-2 border-t border-zinc-800/80">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-zinc-400">Vision Sub-Budget:</span>
+                          <span className={`font-mono font-bold ${visionTextColor}`}>
+                            {prov.visionUsedToday.toLocaleString()} / {prov.visionDailySafeLimit.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden">
+                          <div
+                            className={`${visionBarColor} h-full rounded-full transition-all duration-300`}
+                            style={{ width: `${Math.max(2, visionPct)}%` }}
+                          />
+                        </div>
+                        <div className="text-[10px] text-zinc-500">
+                          {visionPct}% of vision safe limit used
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )
               })}

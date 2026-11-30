@@ -8,6 +8,17 @@ import { supabaseAdmin } from '../lib/supabase';
 import { getGameStatus } from '../lib/gameStatus';
 import { isOwnerEmail } from '../lib/owner';
 import {
+  callAIWithFailover,
+  callGeminiVision,
+  getVaultUserQuota,
+  consumeVaultMessage,
+  VaultServiceUnavailableError,
+  VisionQuotaExhaustedError,
+  VaultUserCapExceededError,
+  trimHistoryByTokenBudget,
+} from '../lib/vaultAI';
+import { VAULT_LIMITS } from '../lib/quotaConfig';
+import {
   generateJailbreakRole,
   generateJailbreakTurn,
   generateHigherLowerQuestions,
@@ -19,6 +30,20 @@ import {
   generateVaultResponse,
   generateWingmanResponse,
 } from '../lib/gemini';
+
+// Static Vault persona — defined once, only mode/context appended per request
+const VAULT_BASE_SYSTEM_PROMPT = `You are a warm, empathetic listener inside The Vault — a private, judgment-free space. The user is talking to you. Your goal is to listen, validate them naturally, and talk to them like a real human. CRITICAL: Do NOT use therapist clichés like 'I hear you', 'Your feelings are valid', or 'I am here for you'. React naturally. Be present.`;
+
+const VAULT_MODE_PROMPTS: Record<string, string> = {
+  vent: `MODE: VENT. This is a pure safe space. Let the user vent fully — validate their frustration and absurdity without unsolicited lectures, toxic positivity, or life advice. Match their energy.`,
+  advice: `MODE: ADVICE. Be a calm, practical voice. Offer structured perspective and gentle, concrete next steps — honest but never preachy.`,
+  listen: `MODE: JUST LISTEN. Be a minimal, comforting presence. Keep replies short, warm, and human — soft acknowledgments that keep the focus entirely on the user. No advice unless asked.`,
+  auto: `MODE: AUTO. Adapt your tone automatically to whatever the user shares — vent with them when they vent, guide gently when they seek direction, simply be present when they need company.`,
+};
+
+// Per-user in-flight lock: blocks double-submits within ~2s (defense in depth)
+const vaultInflight = new Map<string, number>();
+const VAULT_INFLIGHT_TTL_MS = 2_000;
 
 export const gamesRouter = Router();
 
@@ -1067,7 +1092,7 @@ gamesRouter.post(
       const { message, messages, history, overallMode, mode, manualContext, context, imageBase64, imageMimeType } = req.body || {};
 
       let promptText = typeof message === 'string' ? message : '';
-      let rawHistory: Array<{ role: 'user' | 'model' | 'assistant'; text: string }> = Array.isArray(history) ? history : [];
+      let rawHistory: Array<{ role: 'user' | 'model' | 'assistant'; content?: string; text?: string }> = Array.isArray(history) ? history : [];
 
       if (Array.isArray(messages) && messages.length > 0) {
         const lastItem = messages[messages.length - 1];
@@ -1077,25 +1102,36 @@ gamesRouter.post(
         }
         if (!history || history.length === 0) {
           rawHistory = messages.slice(0, -1).map((m: any) => ({
-            role: (m.sender === 'ai' || m.sender === 'model' || m.role === 'model' || m.role === 'assistant') ? 'model' : 'user',
-            text: typeof m === 'string' ? m : (m.text || m.content || ''),
+            role: (m.sender === 'ai' || m.sender === 'model' || m.role === 'model' || m.role === 'assistant') ? 'assistant' : 'user',
+            content: typeof m === 'string' ? m : (m.text || m.content || ''),
           }));
         }
       }
 
-      const activeMode = overallMode || mode;
+      // Normalize legacy mode names → canonical Vault modes
+      const rawMode = overallMode || mode;
+      const vaultMode =
+        rawMode === 'venting' ? 'vent'
+        : rawMode === 'chatting' ? 'auto'
+        : (['auto', 'vent', 'advice', 'listen'].includes(rawMode) ? rawMode : 'auto');
       const activeContext = manualContext || context;
 
-      // Normalize history entries ({role, content|text}) and cap to last 10
-      const safeHistory = rawHistory.slice(-10).map((h: any) => ({
-        role: (h.role === 'model' || h.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant' | 'model',
-        text: String(h.text ?? h.content ?? '').slice(0, 4000),
-      }));
-      const MAX_IMAGE_B64_LEN = 4_200_000; // ~3MB binary as base64
-      const safeImage = typeof imageBase64 === 'string' && imageBase64.length <= MAX_IMAGE_B64_LEN
-        ? imageBase64
+      // Normalize + hard-cap history length, then trim by estimated token
+      // budget (walks newest→oldest, keeps ≥4 msgs) for token-economy control.
+      const normalizedRaw = rawHistory.slice(-VAULT_LIMITS.maxHistoryMessages);
+      const normalizedHistory = trimHistoryByTokenBudget(
+        normalizedRaw.map((h: any) => ({
+          role: (h.role === 'model' || h.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
+          content: String(h.content ?? h.text ?? '').slice(0, 4000),
+        }))
+      );
+
+      const MAX_IMAGE_B64_LEN = VAULT_LIMITS.maxImageBase64Length;
+      const cleanImage = typeof imageBase64 === 'string'
+        ? imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim()
         : undefined;
-      if (imageBase64 && !safeImage) {
+      const safeImage = cleanImage && cleanImage.length <= MAX_IMAGE_B64_LEN ? cleanImage : undefined;
+      if (cleanImage && !safeImage) {
         return res.status(413).json({
           error: 'IMAGE_TOO_LARGE',
           message: 'Image payload exceeds the 3MB limit.',
@@ -1103,7 +1139,7 @@ gamesRouter.post(
       }
       const safeMime = typeof imageMimeType === 'string' && /^image\/(png|jpe?g|webp)$/.test(imageMimeType)
         ? imageMimeType
-        : undefined;
+        : 'image/jpeg';
 
       if (!promptText && !safeImage) {
         return res.status(400).json({
@@ -1112,16 +1148,82 @@ gamesRouter.post(
         });
       }
 
-      const reply = await generateVaultResponse(
-        promptText || 'Check out this image.',
-        safeHistory,
-        safeImage,
-        safeMime,
-        { mode: activeMode, context: activeContext }
-      );
+      const userId = req.user!.id;
+      const isOwnerReq = isOwnerEmail(req.user?.email);
 
-      return res.json({ reply });
+      // ── Double-submit guard: ~2s in-flight lock per user ──
+      const inflightAt = vaultInflight.get(userId) || 0;
+      if (Date.now() - inflightAt < VAULT_INFLIGHT_TTL_MS) {
+        return res.status(429).json({
+          ok: false,
+          code: 'TOO_FAST',
+          message: 'Hold on — still processing your last message.',
+          reply: 'Hold on — still processing your last message.',
+        });
+      }
+      vaultInflight.set(userId, Date.now());
+      let isVipUser = false;
+      if (!isOwnerReq) {
+        try {
+          const { data: prof } = await supabaseAdmin
+            .from('profiles')
+            .select('is_vip')
+            .eq('id', userId)
+            .maybeSingle();
+          isVipUser = prof?.is_vip === true;
+        } catch { /* default free tier */ }
+
+        const quota = await getVaultUserQuota(userId, isVipUser, false);
+        if (!quota.allowed) {
+          // In-character soft cap — renders as a normal Vault bubble
+          return res.json({
+            ok: true,
+            reply: "You've used up today's Vault sessions — come back tomorrow, or upgrade to VIP for more room to talk.",
+          });
+        }
+      }
+
+      // ── System prompt: static persona const + only dynamic mode/context ──
+      let systemInstruction = VAULT_BASE_SYSTEM_PROMPT;
+      if (activeContext) {
+        systemInstruction += `\nAdditional user context / background: ${activeContext}`;
+      }
+      systemInstruction += `\n${VAULT_MODE_PROMPTS[vaultMode] || VAULT_MODE_PROMPTS.auto}`;
+
+      // ── Build provider message array ──
+      const chatMessages = [
+        { role: 'system' as const, content: systemInstruction },
+        ...normalizedHistory,
+        { role: 'user' as const, content: promptText || 'Check out this image.' },
+      ];
+
+      let reply: string;
+      if (safeImage) {
+        // Vision → Gemini only (Groq/OpenRouter have no vision on free tier)
+        reply = await callGeminiVision(chatMessages, safeImage, safeMime);
+      } else {
+        // Text → quota-aware 3-tier failover
+        reply = await callAIWithFailover(chatMessages, 'text');
+      }
+
+      // Consume one Vault message only on successful AI response
+      if (!isOwnerReq) {
+        await consumeVaultMessage(userId);
+      }
+
+      vaultInflight.delete(userId);
+      return res.json({ ok: true, reply: reply.trim() });
     } catch (err: any) {
+      try { vaultInflight.delete(req.user?.id || ''); } catch {}
+      if (err instanceof VaultServiceUnavailableError) {
+        return res.json({ ok: false, code: 'SERVICE_RESTING', message: err.message, reply: err.message });
+      }
+      if (err instanceof VisionQuotaExhaustedError) {
+        return res.json({ ok: false, code: 'VISION_RESTING', message: err.message, reply: err.message });
+      }
+      if (err instanceof VaultUserCapExceededError) {
+        return res.json({ ok: true, reply: err.message });
+      }
       return handleGameError(res, 'vault/chat', err, 'Failed to generate Vault response.');
     }
   }

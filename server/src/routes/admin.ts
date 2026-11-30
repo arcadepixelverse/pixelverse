@@ -12,6 +12,8 @@ import { serverTelemetry } from '../server';
 import { aiProviderTelemetry } from '../lib/gemini';
 import { leaderboardCache } from './leaderboard';
 import { getAllServiceTelemetry } from '../lib/quotaTracker';
+import { AI_PROVIDER_LIMITS, type AiProviderName } from '../lib/quotaConfig';
+import { getCircuitBreakerStatus, type CircuitBreakerStatus } from '../lib/vaultAI';
 
 export const adminRouter = Router();
 
@@ -580,6 +582,99 @@ adminRouter.get('/api-report', async (_req: Request, res: Response) => {
       cacheControlVerified: true,
     },
   });
+});
+
+/**
+ * GET /api/admin/vault/quota-status
+ * Read-only Vault AI telemetry: today's per-provider request/vision budgets,
+ * in-memory circuit-breaker cooldowns, and today's Vault message volume.
+ * Limits are read from quotaConfig.ts (single source of truth) and breaker
+ * state from vaultAI.ts (never duplicated here).
+ */
+adminRouter.get('/vault/quota-status', async (_req: Request, res: Response) => {
+  try {
+    const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD, UTC
+    const breakers = getCircuitBreakerStatus();
+
+    // 1. Today's per-provider quota rows (defaults to zeros if no row yet)
+    const { data: quotaRows, error: quotaErr } = await supabaseAdmin
+      .from('api_quota_log')
+      .select('provider, requests_used, vision_requests_used')
+      .eq('date_utc', today);
+
+    if (quotaErr) {
+      console.warn('[admin/vault/quota-status] api_quota_log query notice:', quotaErr);
+    }
+
+    const quotaMap = new Map<string, { requests: number; vision: number }>();
+    (quotaRows || []).forEach((row: any) => {
+      quotaMap.set(String(row.provider), {
+        requests: Number(row.requests_used) || 0,
+        vision: Number(row.vision_requests_used) || 0,
+      });
+    });
+
+    const PROVIDERS: AiProviderName[] = ['groq', 'gemini', 'openrouter'];
+
+    type ProviderStatus = {
+      name: string;
+      requestsUsedToday: number;
+      dailySafeLimit: number;
+      cooldownUntil: string | null;
+      visionUsedToday?: number;
+      visionDailySafeLimit?: number;
+    };
+
+    const providers: ProviderStatus[] = PROVIDERS.map((name) => {
+      const limits = AI_PROVIDER_LIMITS[name];
+      const usage = quotaMap.get(name) || { requests: 0, vision: 0 };
+      const breaker: CircuitBreakerStatus | undefined = breakers[name];
+
+      const base: ProviderStatus = {
+        name,
+        requestsUsedToday: usage.requests,
+        dailySafeLimit: limits.dailySafeLimit,
+        cooldownUntil: breaker?.cooldownUntil ?? null,
+      };
+
+      if (name === 'gemini') {
+        return {
+          ...base,
+          visionUsedToday: usage.vision,
+          visionDailySafeLimit: AI_PROVIDER_LIMITS.gemini.visionDailySafeLimit,
+        };
+      }
+      return base;
+    });
+
+    // 2. Today's Vault message volume (sum + distinct users)
+    const { data: vaultRows, error: vaultErr } = await supabaseAdmin
+      .from('vault_usage_log')
+      .select('user_id, messages_used')
+      .eq('date_utc', today);
+
+    if (vaultErr) {
+      console.warn('[admin/vault/quota-status] vault_usage_log query notice:', vaultErr);
+    }
+
+    const uniqueUsers = new Set<string>();
+    let totalMessagesLogged = 0;
+    (vaultRows || []).forEach((row: any) => {
+      totalMessagesLogged += Number(row.messages_used) || 0;
+      if (row.user_id) uniqueUsers.add(String(row.user_id));
+    });
+
+    return res.json({
+      providers,
+      vaultUsersToday: {
+        totalMessagesLogged,
+        uniqueUsersToday: uniqueUsers.size,
+      },
+    });
+  } catch (err: any) {
+    console.error('[admin/vault/quota-status] Error:', err);
+    return res.status(500).json({ error: 'Failed to fetch vault quota status' });
+  }
 });
 
 /**

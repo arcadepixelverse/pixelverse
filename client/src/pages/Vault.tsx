@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react'
-import { motion, AnimatePresence, useMotionValue, useSpring } from 'framer-motion'
+import { motion, AnimatePresence } from 'framer-motion'
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../lib/apiClient'
 import { OfflineOverlay } from '../components/OfflineOverlay'
@@ -83,6 +83,19 @@ const COLOR_PRESETS: Record<ColorPreset, PresetConfig> = {
   },
 }
 
+// ── Aurora theme colors (plain values, never Tailwind class strings) ─────────
+// These feed the fixed ambient aurora layer via CSS custom properties so the
+// Tailwind production build can never strip them (dynamic classes would be).
+const VAULT_THEME_COLORS: Record<ColorPreset, { c1: string; c2: string }> = {
+  sunset: { c1: '#ec4899', c2: '#1e3a8a' }, // soft pink / deep blue
+  cyberpunk: { c1: '#ff00ff', c2: '#00ffff' }, // neon magenta / cyan
+  ocean: { c1: '#1e3a8a', c2: '#2dd4bf' }, // deep sapphire / aquamarine
+  forest: { c1: '#10b981', c2: '#0f2e1f' }, // emerald / midnight pine
+}
+
+// Inline-style type that also permits CSS custom properties (--foo).
+type VaultCSSVars = React.CSSProperties & Record<`--${string}`, string>
+
 const DEFAULT_WELCOME_MESSAGE: VaultMessage = {
   id: 'vault-init-welcome',
   sender: 'ai',
@@ -148,6 +161,8 @@ export function Vault() {
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
   const [selectedImageMime, setSelectedImageMime] = useState<string | null>(null)
   const [isTyping, setIsTyping] = useState(false)
+  const [isSending, setIsSending] = useState(false)
+  const sendCooldownUntilRef = useRef<number>(0)
 
   // Verify live game kill switch status on mount
   useEffect(() => {
@@ -165,23 +180,69 @@ export function Vault() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const activePreset = COLOR_PRESETS[preset]
+  const vaultColors = VAULT_THEME_COLORS[preset]
 
-  // ── Mouse Tracking with Framer Motion (Visible DeepSeek Spotlight) ─────────
-  const mouseX = useMotionValue(typeof window !== 'undefined' ? window.innerWidth / 2 : 500)
-  const mouseY = useMotionValue(typeof window !== 'undefined' ? window.innerHeight / 2 : 500)
+  // ── Background layers (CSS custom properties, never dynamic Tailwind) ──────
+  const rootRef = useRef<HTMLDivElement>(null)
+  const spotlightRef = useRef<HTMLDivElement>(null)
 
-  // Fluid physics springs for smooth trailing light
-  const smoothX = useSpring(mouseX, { stiffness: 50, damping: 20 })
-  const smoothY = useSpring(mouseY, { stiffness: 50, damping: 20 })
+  // Aurora layer: near-black base + two theme colors exposed as CSS vars that
+  // the blurred blobs consume via `var(--vault-color-1/2)`.
+  const auroraStyle: VaultCSSVars = {
+    position: 'fixed',
+    inset: 0,
+    zIndex: 0,
+    overflow: 'hidden',
+    pointerEvents: 'none',
+    backgroundColor: '#0a0a0f',
+    transition: 'background-color 1s ease',
+    '--vault-color-1': vaultColors.c1,
+    '--vault-color-2': vaultColors.c2,
+  }
+
+  // Spotlight layer: thin white radial gradient tracking the cursor.
+  const spotlightStyle: VaultCSSVars = {
+    position: 'fixed',
+    inset: 0,
+    zIndex: 1,
+    pointerEvents: 'none',
+    mixBlendMode: 'screen',
+    background:
+      'radial-gradient(circle at var(--mouse-x, 50%) var(--mouse-y, 40%), rgba(255, 255, 255, 0.10), transparent 35%)',
+    '--mouse-x': '50%',
+    '--mouse-y': '40%',
+  }
+
+  // ── Mouse tracking (rAF-throttled; writes CSS custom properties) ───────────
+  const mouseRafRef = useRef<number | null>(null)
+  const pendingMouseRef = useRef<{ x: number; y: number } | null>(null)
 
   useEffect(() => {
+    const node = rootRef.current
+    if (!node) return
     const handleMouseMove = (e: MouseEvent) => {
-      mouseX.set(e.clientX)
-      mouseY.set(e.clientY)
+      pendingMouseRef.current = { x: e.clientX, y: e.clientY }
+      if (mouseRafRef.current !== null) return
+      mouseRafRef.current = requestAnimationFrame(() => {
+        mouseRafRef.current = null
+        const pending = pendingMouseRef.current
+        const target = spotlightRef.current
+        if (!pending || !target) return
+        const x = (pending.x / window.innerWidth) * 100
+        const y = (pending.y / window.innerHeight) * 100
+        target.style.setProperty('--mouse-x', `${x}%`)
+        target.style.setProperty('--mouse-y', `${y}%`)
+      })
     }
-    window.addEventListener('mousemove', handleMouseMove)
-    return () => window.removeEventListener('mousemove', handleMouseMove)
-  }, [mouseX, mouseY])
+    node.addEventListener('mousemove', handleMouseMove)
+    return () => {
+      node.removeEventListener('mousemove', handleMouseMove)
+      if (mouseRafRef.current !== null) {
+        cancelAnimationFrame(mouseRafRef.current)
+        mouseRafRef.current = null
+      }
+    }
+  }, [])
 
   // ── LocalStorage Synchronizers ─────────────────────────────────────────────
   useEffect(() => {
@@ -227,8 +288,11 @@ export function Vault() {
   // ── Send Message Logic (Real Backend API Call) ─────────────────────────────
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
+    // Anti-spam: block during in-flight send or 800ms post-response cooldown
+    if (isSending || Date.now() < sendCooldownUntilRef.current) return
     const trimmed = inputVal.trim()
     if (!trimmed && !selectedImage) return
+    setIsSending(true)
 
     const now = new Date()
     const timeString = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -314,11 +378,18 @@ export function Vault() {
       }
       setMessages((prev) => [...prev, errorMsg])
     } finally {
-      setIsTyping(false)
+      // Keep "thinking…" visible through an 800ms cooldown window, then release
+      sendCooldownUntilRef.current = Date.now() + 800
+      setTimeout(() => {
+        setIsTyping(false)
+        setIsSending(false)
+      }, 800)
     }
   }
 
-  // Handle image upload: compress/resize via canvas when >1.5MB
+  // Handle image upload: resize longest edge to ≤1024px + JPEG q0.8 via
+  // canvas BEFORE base64 conversion. Skips resize when already ≤1024px
+  // (never upscales); also re-encodes oversized-but-small-dimension files.
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
@@ -326,27 +397,31 @@ export function Vault() {
       setSelectedImage(dataUrl)
       setSelectedImageMime(mime)
     }
+    const MAX_EDGE = 1024
     const COMPRESS_THRESHOLD = 1.5 * 1024 * 1024
-    if (file.size <= COMPRESS_THRESHOLD) {
-      const reader = new FileReader()
-      reader.onload = () => finish(reader.result as string, file.type || 'image/jpeg')
-      reader.readAsDataURL(file)
-      return
-    }
-    // Large image → downscale on canvas to keep payloads Render-safe
+
     const img = new Image()
     const url = URL.createObjectURL(file)
     img.onload = () => {
       URL.revokeObjectURL(url)
-      const MAX_DIM = 1280
-      const scale = Math.min(1, MAX_DIM / Math.max(img.width, img.height))
+      const longest = Math.max(img.width, img.height)
+      const needsResize = longest > MAX_EDGE
+      const needsCompress = file.size > COMPRESS_THRESHOLD
+      if (!needsResize && !needsCompress) {
+        // Small image, already within bounds — keep original encoding
+        const reader = new FileReader()
+        reader.onload = () => finish(reader.result as string, file.type || 'image/jpeg')
+        reader.readAsDataURL(file)
+        return
+      }
+      const scale = needsResize ? MAX_EDGE / longest : 1
       const canvas = document.createElement('canvas')
       canvas.width = Math.round(img.width * scale)
       canvas.height = Math.round(img.height * scale)
       const ctx = canvas.getContext('2d')
       if (!ctx) return
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-      finish(canvas.toDataURL('image/jpeg', 0.82), 'image/jpeg')
+      finish(canvas.toDataURL('image/jpeg', 0.8), 'image/jpeg')
     }
     img.onerror = () => URL.revokeObjectURL(url)
     img.src = url
@@ -370,9 +445,75 @@ export function Vault() {
   }
 
   return (
-    <div className="relative min-h-screen w-full overflow-hidden bg-[#0A0A0F] text-white flex flex-col font-sans select-none">
-      {/* ── 1. Subtle Premium DeepSeek Grid ───────────────────────────────── */}
+    <div
+      ref={rootRef}
+      className="relative z-10 min-h-screen w-full overflow-hidden text-white flex flex-col font-sans select-none"
+    >
+      {/* ── Scoped ambience styles (keyframes + blob layers) ──────────────── */}
+      <style>{`
+        .vault-blob {
+          position: absolute;
+          width: 55vw;
+          height: 55vw;
+          border-radius: 50%;
+          opacity: 0.45;
+          filter: blur(90px);
+          will-change: transform;
+        }
+        .vault-blob-1 {
+          top: -12%; left: -10%;
+          background: radial-gradient(circle, var(--vault-color-1) 0%, transparent 70%);
+          animation: vault-drift-1 26s ease-in-out infinite alternate;
+        }
+        .vault-blob-2 {
+          bottom: -18%; right: -12%;
+          background: radial-gradient(circle, var(--vault-color-2) 0%, transparent 70%);
+          animation: vault-drift-2 32s ease-in-out infinite alternate;
+        }
+        .vault-blob-3 {
+          top: 22%; right: -8%;
+          background: radial-gradient(circle, var(--vault-color-1) 0%, transparent 70%);
+          animation: vault-drift-3 22s ease-in-out infinite alternate;
+          animation-delay: -6s;
+        }
+        .vault-blob-4 {
+          bottom: 4%; left: 2%;
+          background: radial-gradient(circle, var(--vault-color-2) 0%, transparent 70%);
+          animation: vault-drift-4 35s ease-in-out infinite alternate;
+          animation-delay: -12s;
+        }
+        @keyframes vault-drift-1 {
+          0%   { transform: translate(0, 0) scale(1); }
+          100% { transform: translate(10vw, 8vh) scale(1.15); }
+        }
+        @keyframes vault-drift-2 {
+          0%   { transform: translate(0, 0) scale(1.1); }
+          100% { transform: translate(-8vw, -10vh) scale(0.95); }
+        }
+        @keyframes vault-drift-3 {
+          0%   { transform: translate(0, 0) scale(0.9); }
+          100% { transform: translate(-12vw, 10vh) scale(1.2); }
+        }
+        @keyframes vault-drift-4 {
+          0%   { transform: translate(0, 0) scale(1.05); }
+          100% { transform: translate(9vw, -7vh) scale(0.9); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .vault-blob { animation: none !important; }
+        }
+      `}</style>
+
+      {/* ── 1. Aurora layer — fixed, z-0, drifting blurred blobs ──────────── */}
+      <div aria-hidden="true" style={auroraStyle}>
+        <div className="vault-blob vault-blob-1" />
+        <div className="vault-blob vault-blob-2" />
+        <div className="vault-blob vault-blob-3" />
+        <div className="vault-blob vault-blob-4" />
+      </div>
+
+      {/* ── 2. Subtle Premium DeepSeek Grid (above aurora, below spotlight) ─ */}
       <div
+        aria-hidden="true"
         className="fixed inset-0 z-0 pointer-events-none"
         style={{
           backgroundImage:
@@ -381,22 +522,8 @@ export function Vault() {
         }}
       />
 
-      {/* ── 2. The Visible Mouse Spotlight ───────────────────────────────── */}
-      <motion.div
-        className="fixed top-0 left-0 w-[800px] h-[800px] rounded-full pointer-events-none z-0 mix-blend-screen"
-        style={{
-          x: smoothX,
-          y: smoothY,
-          translateX: '-50%',
-          translateY: '-50%',
-          background:
-            preset === 'sunset'
-              ? 'radial-gradient(circle, rgba(255,126,182,0.4) 0%, rgba(49,46,129,0.2) 50%, transparent 70%)'
-              : `radial-gradient(circle, ${activePreset.blob1} 0%, ${activePreset.blob2} 50%, transparent 70%)`,
-          filter: 'blur(80px)',
-          WebkitFilter: 'blur(80px)',
-        }}
-      />
+      {/* ── 3. Mouse-tracking spotlight — fixed, z-1, blend screen ────────── */}
+      <div ref={spotlightRef} aria-hidden="true" style={spotlightStyle} />
 
       {/* ── 3. Top Header Bar (relative z-20) ─────────────────────────────── */}
       <header className="relative z-20 w-full max-w-4xl mx-auto px-4 py-4 sm:px-6 flex items-center justify-between border-b border-white/[0.08] backdrop-blur-md">
@@ -676,8 +803,9 @@ export function Vault() {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
+              disabled={isSending}
               title="Upload image"
-              className="p-2.5 rounded-xl border border-white/10 hover:border-white/30 bg-white/[0.03] hover:bg-white/[0.08] text-white/60 hover:text-white transition-all cursor-pointer shrink-0"
+              className="p-2.5 rounded-xl border border-white/10 hover:border-white/30 bg-white/[0.03] hover:bg-white/[0.08] text-white/60 hover:text-white transition-all cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
@@ -708,9 +836,9 @@ export function Vault() {
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               type="submit"
-              disabled={!inputVal.trim() && !selectedImage}
+              disabled={isSending || (!inputVal.trim() && !selectedImage)}
               className={`flex items-center gap-1.5 px-5 py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider transition-all duration-300 ${
-                inputVal.trim() || selectedImage
+                !isSending && (inputVal.trim() || selectedImage)
                   ? 'text-black shadow-lg cursor-pointer'
                   : 'text-white/20 bg-white/5 border border-white/5 cursor-not-allowed'
               }`}
