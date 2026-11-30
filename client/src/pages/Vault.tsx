@@ -164,6 +164,17 @@ export function Vault() {
   const [isSending, setIsSending] = useState(false)
   const sendCooldownUntilRef = useRef<number>(0)
 
+  // ── Staged AI reply reveal ──────────────────────────────────────────────────
+  // Only the newest incoming reply is revealed progressively; messages restored
+  // from localStorage are never passed to startReveal, so they render fully.
+  const prefersReducedMotion = useRef(
+    typeof window !== 'undefined' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ).current
+  const [revealingId, setRevealingId] = useState<string | null>(null)
+  const [revealChars, setRevealChars] = useState(0)
+  const revealTimerRef = useRef<number | null>(null)
+
   // Verify live game kill switch status on mount
   useEffect(() => {
     apiFetch('/api/status')
@@ -285,6 +296,51 @@ export function Vault() {
     scrollToBottom()
   }, [messages, isTyping])
 
+  // Clear any in-flight reveal timer on unmount (prevents leaks + setState
+  // on an unmounted component).
+  useEffect(() => {
+    return () => {
+      if (revealTimerRef.current !== null) {
+        window.clearInterval(revealTimerRef.current)
+        revealTimerRef.current = null
+      }
+    }
+  }, [])
+
+  // Progressively reveal the newest AI reply, word-chunk style over ~400–650ms.
+  // Shows the full text instantly when prefers-reduced-motion is enabled.
+  const startReveal = (id: string, fullText: string) => {
+    if (revealTimerRef.current !== null) {
+      window.clearInterval(revealTimerRef.current)
+      revealTimerRef.current = null
+    }
+    if (prefersReducedMotion || fullText.length === 0) {
+      setRevealingId(null)
+      setRevealChars(0)
+      return
+    }
+    const totalChars = fullText.length
+    const duration = Math.min(650, Math.max(400, totalChars * 12))
+    const tickMs = 30
+    const totalTicks = Math.max(1, Math.round(duration / tickMs))
+    const charsPerTick = Math.max(1, Math.ceil(totalChars / totalTicks))
+    setRevealingId(id)
+    setRevealChars(0)
+    revealTimerRef.current = window.setInterval(() => {
+      setRevealChars((prev) => {
+        const next = prev + charsPerTick
+        if (next >= totalChars) {
+          if (revealTimerRef.current !== null) {
+            window.clearInterval(revealTimerRef.current)
+            revealTimerRef.current = null
+          }
+          return totalChars
+        }
+        return next
+      })
+    }, tickMs)
+  }
+
   // ── Send Message Logic (Real Backend API Call) ─────────────────────────────
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault()
@@ -368,6 +424,7 @@ export function Vault() {
       }
 
       setMessages((prev) => [...prev, aiMsg])
+      startReveal(aiMsg.id, aiMsg.text)
     } catch (err) {
       console.error('[Vault] Error calling Vault API:', err)
       const errorMsg: VaultMessage = {
@@ -554,7 +611,7 @@ export function Vault() {
                 <h1 className="text-sm sm:text-base font-black tracking-widest uppercase text-white drop-shadow-sm">
                   THE VAULT
                 </h1>
-                {/* Mode pill selector */}
+                {/* Mode pill selector — single shared highlight driven by layoutId */}
                 <div className="flex items-center gap-1 rounded-full border border-white/10 bg-black/30 p-0.5">
                   {VAULT_MODES.map((m) => {
                     const active = overallMode === m.id
@@ -564,12 +621,19 @@ export function Vault() {
                         type="button"
                         onClick={() => setOverallMode(m.id)}
                         title={m.label}
-                        className={`px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase tracking-wider transition-all cursor-pointer ${
+                        className={`relative px-2 py-0.5 rounded-full text-[9px] font-mono font-bold uppercase tracking-wider transition-colors cursor-pointer ${
                           active ? 'text-black' : 'text-white/40 hover:text-white/80'
                         }`}
-                        style={active ? { background: activePreset.accent } : {}}
                       >
-                        {m.label}
+                        {active && (
+                          <motion.span
+                            layoutId="vault-mode-pill"
+                            className="absolute inset-0 rounded-full"
+                            style={{ background: activePreset.accent }}
+                            transition={{ type: 'spring', stiffness: 400, damping: 32 }}
+                          />
+                        )}
+                        <span className="relative z-10">{m.label}</span>
                       </button>
                     )
                   })}
@@ -647,7 +711,7 @@ export function Vault() {
               Sanctuary Terminal Online
             </h2>
             <p className="text-xs text-white/40 max-w-sm">
-              All messages are encrypted and preserved only in your browser storage.
+              All messages are kept only in your browser's local storage — never stored on our servers.
             </p>
           </div>
 
@@ -714,7 +778,9 @@ export function Vault() {
                         </div>
                       )}
 
-                      <p className="whitespace-pre-wrap font-normal">{msg.text}</p>
+                      <p className="whitespace-pre-wrap font-normal">
+                        {msg.id === revealingId ? msg.text.slice(0, revealChars) : msg.text}
+                      </p>
 
                       <div
                         className={`mt-1.5 text-[10px] font-mono ${
