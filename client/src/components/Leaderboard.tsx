@@ -15,10 +15,10 @@ export interface LeaderboardEntry {
 }
 
 export type LeaderboardGame =
-  | 'higher_lower'
-  | 'turing_test'
-  | 'cyber_sprint'
-  | 'signal_sync'
+  | 'higher-lower'
+  | 'turing-test'
+  | 'cyber-sprint'
+  | 'signal-sync'
   | 'overclock'
 
 interface LeaderboardProps {
@@ -27,16 +27,16 @@ interface LeaderboardProps {
 }
 
 const TABS: { id: LeaderboardGame; label: string; icon: string }[] = [
-  { id: 'higher_lower', label: 'Higher / Lower', icon: '📈' },
-  { id: 'turing_test', label: 'Turing Test', icon: '🤖' },
-  { id: 'cyber_sprint', label: 'Cyber Sprint', icon: '⚡' },
-  { id: 'signal_sync', label: 'Signal Sync', icon: '〰️' },
+  { id: 'higher-lower', label: 'Higher / Lower', icon: '📈' },
+  { id: 'turing-test', label: 'Turing Test', icon: '🤖' },
+  { id: 'cyber-sprint', label: 'Cyber Sprint', icon: '⚡' },
+  { id: 'signal-sync', label: 'Signal Sync', icon: '〰️' },
   { id: 'overclock', label: 'Overclock', icon: '🔥' },
 ]
 
 export function Leaderboard({ isOpen, onClose }: LeaderboardProps) {
   const { isOwner } = useAuth()
-  const [activeTab, setActiveTab] = useState<LeaderboardGame>('higher_lower')
+  const [activeTab, setActiveTab] = useState<LeaderboardGame>('higher-lower')
   const [scores, setScores] = useState<LeaderboardEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)

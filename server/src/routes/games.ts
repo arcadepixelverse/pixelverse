@@ -6,6 +6,7 @@ import { maintenanceGate } from '../middleware/maintenanceGate';
 import { rateLimit } from '../middleware/rateLimit';
 import { supabaseAdmin } from '../lib/supabase';
 import { getGameStatus } from '../lib/gameStatus';
+import { isOwnerEmail } from '../lib/owner';
 import {
   generateJailbreakRole,
   generateJailbreakTurn,
@@ -53,13 +54,18 @@ function resolveGameKey(path: string): string | null {
  * Route-specific kill-switch middleware.
  * Queries Supabase app_settings on every request without caching.
  */
-export const checkGameStatus = (gameId: string) => async (_req: Request, res: Response, next: NextFunction) => {
+export const checkGameStatus = (gameId: string) => async (req: Request, res: Response, next: NextFunction) => {
   try {
     const gameStatus = await getGameStatus();
     if (gameStatus[gameId] === false) {
-      return res.status(403).json({
-        error: 'GAME_DISABLED',
-        message: 'This game is offline.',
+      // Supreme Owner bypass: this middleware runs before requireAuth, so
+      // authenticate lazily only when a token is present. Non-owners still 403.
+      if (!req.headers.authorization) {
+        return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
+      }
+      return requireAuth(req, res, () => {
+        if (isOwnerEmail(req.user?.email)) return next();
+        return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
       });
     }
   } catch (err) {
@@ -78,9 +84,13 @@ gamesRouter.use(async (req: Request, res: Response, next: NextFunction) => {
   try {
     const gameStatus = await getGameStatus();
     if (gameStatus[gameKey] === false) {
-      return res.status(403).json({
-        error: 'GAME_DISABLED',
-        message: 'This game is offline.',
+      // Supreme Owner bypass (lazy auth — this runs before per-route requireAuth)
+      if (!req.headers.authorization) {
+        return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
+      }
+      return requireAuth(req, res, () => {
+        if (isOwnerEmail(req.user?.email)) return next();
+        return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
       });
     }
   } catch (err) {

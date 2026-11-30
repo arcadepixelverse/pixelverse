@@ -207,6 +207,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setTotalPlays(0)
     setIsVip(false)
     setDailyLimit(10)
+    setIsOwner(false)
   }
 
   const refreshUsage = async () => {

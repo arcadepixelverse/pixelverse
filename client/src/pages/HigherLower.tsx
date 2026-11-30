@@ -62,7 +62,7 @@ const QUESTION_TIMEOUT: Record<Difficulty, number> = {
 }
 
 export function HigherLower() {
-  const { syncPlaySession } = useAuth()
+  const { syncPlaySession, isOwner } = useAuth()
   const [difficulty, setDifficulty] = useState<Difficulty>('medium')
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
   const [playSessionId, setPlaySessionId] = useState<string | null>(null)
@@ -85,7 +85,7 @@ export function HigherLower() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.higher_lower === false) {
+        if (d?.gameStatus?.higher_lower === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })
@@ -223,7 +223,7 @@ export function HigherLower() {
       hasSubmittedScore.current = true
       const mult = DIFFICULTY_MULTIPLIERS[difficulty]
       const finalScore = Math.round(score * mult)
-      apiFetch('/api/leaderboard/higher_lower', {
+      apiFetch('/api/leaderboard/higher-lower', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ score: finalScore, difficulty, playSessionId: playSessionId || undefined }),

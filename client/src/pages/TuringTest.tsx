@@ -195,7 +195,7 @@ const FALLBACK_ROUNDS_BY_DIFFICULTY: Record<DifficultyMode, TuringTestRound[]> =
 }
 
 export function TuringTest() {
-  const { syncPlaySession } = useAuth()
+  const { syncPlaySession, isOwner } = useAuth()
   const [gameState, setGameState] = useState<'level_select' | 'loading' | 'playing' | 'reveal' | 'gameover'>('level_select')
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
   const [playSessionId, setPlaySessionId] = useState<string | null>(null)
@@ -216,7 +216,7 @@ export function TuringTest() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.turing_test === false) {
+        if (d?.gameStatus?.turing_test === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })
@@ -325,7 +325,7 @@ export function TuringTest() {
       hasSubmittedScore.current = true
       const mult = TURING_MULTIPLIERS[difficulty]
       const finalScore = Math.round(score * mult)
-      apiFetch('/api/leaderboard/turing_test', {
+      apiFetch('/api/leaderboard/turing-test', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ score: finalScore, difficulty, playSessionId: playSessionId || undefined }),

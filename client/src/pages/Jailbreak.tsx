@@ -23,7 +23,7 @@ export interface ChatMessage {
 }
 
 export function Jailbreak() {
-  const { syncPlaySession } = useAuth()
+  const { syncPlaySession, isOwner } = useAuth()
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
   const [difficulty, setDifficulty] = useState<DifficultyMode | null>(null)
   const [gameId, setGameId] = useState<string | null>(null)
@@ -36,7 +36,7 @@ export function Jailbreak() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.jailbreak === false) {
+        if (d?.gameStatus?.jailbreak === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })

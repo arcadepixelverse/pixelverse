@@ -55,7 +55,7 @@ function playRhythmTone(type: 'hit' | 'miss' | 'gameover' | 'start') {
 }
 
 export function SignalSync() {
-  const { refreshQuota, syncPlaySession } = useAuth()
+  const { refreshQuota, syncPlaySession, isOwner } = useAuth()
   const [difficulty, setDifficulty] = useState<Difficulty>('medium')
   const [gameState, setGameState] = useState<'idle' | 'playing' | 'gameover'>('idle')
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
@@ -73,7 +73,7 @@ export function SignalSync() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.signal_sync === false) {
+        if (d?.gameStatus?.signal_sync === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })
@@ -119,7 +119,7 @@ export function SignalSync() {
         }
       }
 
-      let res = await apiFetch('/api/leaderboard/signal_sync', {
+      let res = await apiFetch('/api/leaderboard/signal-sync', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ score: scoreToSubmit, difficulty: currentDiff, playSessionId: sessionId }),
@@ -136,7 +136,7 @@ export function SignalSync() {
             playSessionIdRef.current = freshSessionId
             syncPlaySession(refreshData)
 
-            res = await apiFetch('/api/leaderboard/signal_sync', {
+            res = await apiFetch('/api/leaderboard/signal-sync', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ score: scoreToSubmit, difficulty: currentDiff, playSessionId: freshSessionId }),

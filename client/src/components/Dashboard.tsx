@@ -207,7 +207,7 @@ export function Dashboard() {
     : (isVip && goldTheme ? '#F5C518' : remaining === 0 ? '#FF375F' : remaining <= 3 ? '#FFD60A' : (isVip ? '#F5C518' : '#00F5FF'))
 
   const launchGame = (game: GameDef) => {
-    const isOffline = gameStatus[game.id] === false
+    const isOffline = gameStatus[game.id] === false && !isOwner
     if (!game.href || game.disabled || isOffline) {
       playError()
       return
@@ -519,14 +519,23 @@ export function Dashboard() {
         {/* ── Game grid ── */}
         <div className="w-full max-w-6xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
           {GAMES.map((game, i) => {
-            const isOffline = gameStatus[game.id] === false
+            const isKillSwitched = gameStatus[game.id] === false
+            const isOffline = isKillSwitched && !isOwner
+            // Owner test mode: kill-switched games stay playable with a warning badge
+            const ownerTest = isKillSwitched && isOwner && !game.disabled
+            const effectiveHref = game.id === 'vault' && isOwner ? '/games/vault' : game.href
             return (
               <GameCard
                 key={game.id}
                 {...game}
+                href={effectiveHref}
                 index={i}
-                disabled={game.disabled || isOffline}
-                statusBadge={game.disabled ? 'Coming Soon' : isOffline ? 'OFFLINE' : undefined}
+                disabled={game.disabled ? !isOwner : isOffline}
+                statusBadge={
+                  ownerTest ? 'OFFLINE • OWNER TEST MODE'
+                  : game.disabled && !isOwner ? 'Coming Soon'
+                  : isOffline ? 'OFFLINE' : undefined
+                }
                 costBadge={game.orbCost === 'ORB' ? '1 ORB' : 'UNLIMITED // FREE PLAY'}
                 onLaunch={game.orbCost === 'ORB' ? () => setPendingOrbGame(game) : undefined}
               />

@@ -3,6 +3,7 @@ import { motion, AnimatePresence, useMotionValue, useSpring } from 'framer-motio
 import { Link } from 'react-router-dom'
 import { apiFetch } from '../lib/apiClient'
 import { OfflineOverlay } from '../components/OfflineOverlay'
+import { useAuth } from '../context/AuthContext'
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -90,6 +91,7 @@ const DEFAULT_WELCOME_MESSAGE: VaultMessage = {
 }
 
 export function Vault() {
+  const { isOwner } = useAuth()
   // ── Persistent State ────────────────────────────────────────────────────────
   const [messages, setMessages] = useState<VaultMessage[]>(() => {
     try {
@@ -142,7 +144,7 @@ export function Vault() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.vault === false) {
+        if (d?.gameStatus?.vault === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })

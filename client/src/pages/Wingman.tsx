@@ -95,7 +95,7 @@ function TypewriterText({ text, speed = 16 }: { text: string; speed?: number }) 
 }
 
 export function Wingman() {
-  const { syncPlaySession } = useAuth()
+  const { syncPlaySession, isOwner } = useAuth()
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
   const [mode, setMode] = useState<WingmanMode>('roast')
   const [input, setInput] = useState('')
@@ -108,7 +108,7 @@ export function Wingman() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.wingman === false) {
+        if (d?.gameStatus?.wingman === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })

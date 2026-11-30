@@ -12,7 +12,7 @@ export interface HistoryItem {
 }
 
 export function MindReader() {
-  const { syncPlaySession } = useAuth()
+  const { syncPlaySession, isOwner } = useAuth()
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
   const [gameState, setGameState] = useState<'setup' | 'playing' | 'reveal'>('setup')
   const [secretNumber, setSecretNumber] = useState<number | ''>('')
@@ -22,7 +22,7 @@ export function MindReader() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.mind_reader === false) {
+        if (d?.gameStatus?.mind_reader === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })

@@ -59,21 +59,24 @@ leaderboardRouter.get(
         return res.status(400).json({ error: 'gameId parameter is required' });
       }
 
+      // Canonical internal slug uses underscores; accept hyphenated URLs too
+      const canonicalGameId = gameId.replace(/-/g, '_').toLowerCase();
+
       // Check cache
-      const cached = leaderboardCache.get(gameId);
+      const cached = leaderboardCache.get(canonicalGameId);
       const now = Date.now();
       if (cached && now - cached.timestamp < LEADERBOARD_CACHE_TTL_MS) {
-        console.log(`[leaderboard] Cache HIT for ${gameId}`);
+        console.log(`[leaderboard] Cache HIT for ${canonicalGameId}`);
         return res.json(cached.data);
       }
 
-      console.log(`[leaderboard] Cache MISS for ${gameId}, querying Supabase...`);
+      console.log(`[leaderboard] Cache MISS for ${canonicalGameId}, querying Supabase...`);
 
       // Query top 10 scores for this game
       const { data, error } = await supabaseAdmin
         .from('game_scores')
         .select('id, score, user_id, created_at')
-        .eq('game_id', gameId)
+        .eq('game_id', canonicalGameId)
         .order('score', { ascending: false })
         .limit(10);
 
@@ -139,7 +142,7 @@ leaderboardRouter.get(
       );
 
       // Save to in-memory cache
-      leaderboardCache.set(gameId, {
+      leaderboardCache.set(canonicalGameId, {
         timestamp: now,
         data: entries,
       });
@@ -172,7 +175,7 @@ leaderboardRouter.post(
       }
 
       // Only games that actually submit scores may write to the leaderboard
-      const normalizedGameId = gameId.replace(/-/g, '_').toLowerCase();
+      const normalizedGameId = gameId.replace(/_/g, '-').replace(/-/g, '_').toLowerCase();
       if (!SCOREABLE_GAME_IDS.has(normalizedGameId)) {
         return res.status(400).json({ error: 'INVALID_GAME', message: 'This game does not support score submission.' });
       }

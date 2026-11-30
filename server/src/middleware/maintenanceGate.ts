@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { getMaintenanceMode } from '../lib/gameStatus';
 import { isOwnerEmail } from '../lib/owner';
+import { requireAuth } from './requireAuth';
 
 /**
  * Universal Maintenance Mode Gate
@@ -14,9 +15,16 @@ export async function maintenanceGate(req: Request, res: Response, next: NextFun
       return next();
     }
 
-    // Check if authenticated user is admin/owner
-    if (isOwnerEmail(req.user?.email)) {
-      return next();
+    // Check if authenticated user is admin/owner. This gate runs before
+    // per-route requireAuth, so authenticate lazily when a token is present.
+    if (req.headers.authorization) {
+      return requireAuth(req, res, () => {
+        if (isOwnerEmail(req.user?.email)) return next();
+        return res.status(503).json({
+          error: 'MAINTENANCE_MODE',
+          message: 'System is currently undergoing scheduled maintenance. Please check back shortly.',
+        });
+      });
     }
 
     return res.status(503).json({

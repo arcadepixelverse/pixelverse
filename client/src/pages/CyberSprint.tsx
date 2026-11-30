@@ -105,7 +105,7 @@ function playSound(type: 'hit' | 'miss' | 'gameover' | 'start') {
 }
 
 export function CyberSprint() {
-  const { refreshQuota, syncPlaySession } = useAuth()
+  const { refreshQuota, syncPlaySession, isOwner } = useAuth()
   const [difficulty, setDifficulty] = useState<Difficulty>('medium')
   const [gameState, setGameState] = useState<'idle' | 'playing' | 'gameover'>('idle')
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
@@ -128,7 +128,7 @@ export function CyberSprint() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.cyber_sprint === false) {
+        if (d?.gameStatus?.cyber_sprint === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })
@@ -175,7 +175,7 @@ export function CyberSprint() {
         }
       }
 
-      let res = await apiFetch('/api/leaderboard/cyber_sprint', {
+      let res = await apiFetch('/api/leaderboard/cyber-sprint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ score: scoreToSubmit, difficulty: currentDiff, playSessionId: sessionId }),
@@ -192,7 +192,7 @@ export function CyberSprint() {
             playSessionIdRef.current = freshSessionId
             syncPlaySession(refreshData)
 
-            res = await apiFetch('/api/leaderboard/cyber_sprint', {
+            res = await apiFetch('/api/leaderboard/cyber-sprint', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ score: scoreToSubmit, difficulty: currentDiff, playSessionId: freshSessionId }),

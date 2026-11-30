@@ -87,7 +87,7 @@ const FALLBACK_SCENARIOS: SurvivalGameData[] = [
 ]
 
 export function SurvivalProtocol() {
-  const { syncPlaySession } = useAuth()
+  const { syncPlaySession, isOwner } = useAuth()
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
   const [gameState, setGameState] = useState<'loading' | 'playing' | 'judging' | 'reveal'>('loading')
   const [gameData, setGameData] = useState<SurvivalGameData | null>(null)
@@ -97,7 +97,7 @@ export function SurvivalProtocol() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.survival === false) {
+        if (d?.gameStatus?.survival === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })

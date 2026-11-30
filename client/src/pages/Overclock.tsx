@@ -19,7 +19,7 @@ const CHAOS_TIERS = [
 const rand = (min: number, max: number) => min + Math.random() * (max - min)
 
 export function Overclock() {
-  const { refreshQuota, syncPlaySession } = useAuth()
+  const { refreshQuota, syncPlaySession, isOwner } = useAuth()
   const [gameState, setGameState] = useState<'idle' | 'running' | 'meltdown' | 'extracted'>('idle')
   const [isGameDisabled, setIsGameDisabled] = useState<boolean>(false)
   const [isStarting, setIsStarting] = useState<boolean>(false)
@@ -40,7 +40,7 @@ export function Overclock() {
     apiFetch('/api/status')
       .then((r) => r.json())
       .then((d) => {
-        if (d?.gameStatus?.overclock === false) {
+        if (d?.gameStatus?.overclock === false && !isOwner) {
           setIsGameDisabled(true)
         }
       })

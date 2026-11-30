@@ -86,6 +86,13 @@ export function GameCard({
         </span>
       </div>
 
+      {/* Custom status chip (e.g. OFFLINE • OWNER TEST MODE) */}
+      {statusBadge && statusBadge !== 'OFFLINE' && statusBadge !== 'Coming Soon' && (
+        <span className="self-start text-[9px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded border border-red-400/50 bg-red-500/15 text-red-300">
+          {statusBadge}
+        </span>
+      )}
+
       {/* Genre / difficulty badges */}
       {(genre || difficulty) && (
         <div className="flex flex-wrap items-center gap-1.5">
