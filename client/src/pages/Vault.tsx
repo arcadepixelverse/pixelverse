@@ -12,7 +12,6 @@ export interface VaultMessage {
   sender: 'user' | 'ai'
   text: string
   timestamp: string
-  image?: string
 }
 
 export type ColorPreset = 'sunset' | 'cyberpunk' | 'ocean' | 'forest'
@@ -158,8 +157,6 @@ export function Vault() {
   const [isGameDisabled, setIsGameDisabled] = useState(false)
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
   const [inputVal, setInputVal] = useState('')
-  const [selectedImage, setSelectedImage] = useState<string | null>(null)
-  const [selectedImageMime, setSelectedImageMime] = useState<string | null>(null)
   const [isTyping, setIsTyping] = useState(false)
   const [isSending, setIsSending] = useState(false)
   const sendCooldownUntilRef = useRef<number>(0)
@@ -188,7 +185,6 @@ export function Vault() {
   }, [])
 
   const messagesEndRef = useRef<HTMLDivElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const activePreset = COLOR_PRESETS[preset]
   const vaultColors = VAULT_THEME_COLORS[preset]
@@ -347,7 +343,7 @@ export function Vault() {
     // Anti-spam: block during in-flight send or 800ms post-response cooldown
     if (isSending || Date.now() < sendCooldownUntilRef.current) return
     const trimmed = inputVal.trim()
-    if (!trimmed && !selectedImage) return
+    if (!trimmed) return
     setIsSending(true)
 
     const now = new Date()
@@ -358,21 +354,13 @@ export function Vault() {
       sender: 'user',
       text: trimmed,
       timestamp: timeString,
-      image: selectedImage || undefined,
     }
 
     // Append user message immediately
     const nextMessages = [...messages, userMsg]
     setMessages(nextMessages)
     setInputVal('')
-    const imageToSend = selectedImage
-    setSelectedImage(null)
     setIsTyping(true)
-
-    // Clean image base64 if present (strip data URI prefix)
-    const cleanBase64 = imageToSend
-      ? imageToSend.replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim()
-      : undefined
 
     const last10Messages = nextMessages.slice(-10).map((m) => ({
       role: (m.sender === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
@@ -380,12 +368,10 @@ export function Vault() {
     }))
 
     const payload = {
-      message: trimmed || 'Check out this image.',
+      message: trimmed,
       mode: overallMode,
       history: last10Messages,
       manualContext: contextMode === 'manual' ? manualContext : undefined,
-      imageBase64: cleanBase64,
-      imageMimeType: selectedImageMime || undefined,
     }
 
     try {
@@ -418,11 +404,7 @@ export function Vault() {
 
       const data = await res.json()
 
-      const aiReply =
-        data.reply ||
-        (imageToSend
-          ? "Whoa, that picture is crazy! Definitely looks like a story behind that. What made you take it?"
-          : "Man, that sounds wild. What happened next?")
+      const aiReply = data.reply || "Man, that sounds wild. What happened next?"
 
       const aiMsg: VaultMessage = {
         id: `ai-${Date.now()}`,
@@ -450,46 +432,6 @@ export function Vault() {
         setIsSending(false)
       }, 800)
     }
-  }
-
-  // Handle image upload: resize longest edge to ≤1024px + JPEG q0.8 via
-  // canvas BEFORE base64 conversion. Skips resize when already ≤1024px
-  // (never upscales); also re-encodes oversized-but-small-dimension files.
-  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    const finish = (dataUrl: string, mime: string) => {
-      setSelectedImage(dataUrl)
-      setSelectedImageMime(mime)
-    }
-    const MAX_EDGE = 1024
-    const COMPRESS_THRESHOLD = 1.5 * 1024 * 1024
-
-    const img = new Image()
-    const url = URL.createObjectURL(file)
-    img.onload = () => {
-      URL.revokeObjectURL(url)
-      const longest = Math.max(img.width, img.height)
-      const needsResize = longest > MAX_EDGE
-      const needsCompress = file.size > COMPRESS_THRESHOLD
-      if (!needsResize && !needsCompress) {
-        // Small image, already within bounds — keep original encoding
-        const reader = new FileReader()
-        reader.onload = () => finish(reader.result as string, file.type || 'image/jpeg')
-        reader.readAsDataURL(file)
-        return
-      }
-      const scale = needsResize ? MAX_EDGE / longest : 1
-      const canvas = document.createElement('canvas')
-      canvas.width = Math.round(img.width * scale)
-      canvas.height = Math.round(img.height * scale)
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-      finish(canvas.toDataURL('image/jpeg', 0.8), 'image/jpeg')
-    }
-    img.onerror = () => URL.revokeObjectURL(url)
-    img.src = url
   }
 
   // Clear chat history
@@ -775,17 +717,6 @@ export function Vault() {
                           : '0 4px 20px rgba(0, 0, 0, 0.2)',
                       }}
                     >
-                      {/* Attached Image if present */}
-                      {msg.image && (
-                        <div className="mb-2.5 overflow-hidden rounded-xl border border-white/15 max-h-60">
-                          <img
-                            src={msg.image}
-                            alt="Uploaded confidential note"
-                            className="w-full h-auto object-cover max-h-60 rounded-xl"
-                          />
-                        </div>
-                      )}
-
                       <p className="whitespace-pre-wrap font-normal">
                         {msg.id === revealingId ? msg.text.slice(0, revealChars) : msg.text}
                       </p>
@@ -836,7 +767,7 @@ export function Vault() {
           <div ref={messagesEndRef} />
         </div>
 
-        {/* ── 4. Input Bar with Image Upload & Send ────────────────────────── */}
+        {/* ── 4. Input Bar & Send ──────────────────────────────────────────── */}
         <form
           onSubmit={handleSend}
           className="mt-3 relative w-full rounded-2xl border backdrop-blur-2xl p-2 sm:p-2.5 flex flex-col gap-2 transition-all duration-500"
@@ -846,48 +777,7 @@ export function Vault() {
             boxShadow: '0 10px 30px rgba(0, 0, 0, 0.5)',
           }}
         >
-          {/* Selected Image Preview Pill */}
-          {selectedImage && (
-            <div className="flex items-center justify-between p-2 rounded-xl bg-white/[0.06] border border-white/15">
-              <div className="flex items-center gap-2">
-                <img src={selectedImage} alt="Preview" className="w-9 h-9 object-cover rounded-lg border border-white/20" />
-                <span className="text-xs text-white/70 font-mono">Image attached</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedImage(null)}
-                className="text-xs text-white/40 hover:text-white px-2 py-1 rounded hover:bg-white/10 transition-colors"
-              >
-                ✕ Remove
-              </button>
-            </div>
-          )}
-
           <div className="flex items-center gap-2">
-            {/* Hidden File Input */}
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png, image/jpeg, image/webp"
-              onChange={handleImageUpload}
-              className="hidden"
-            />
-
-            {/* Image Upload Icon Button */}
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={isSending}
-              title="Upload image"
-              className="p-2.5 rounded-xl border border-white/10 hover:border-white/30 bg-white/[0.03] hover:bg-white/[0.08] text-white/60 hover:text-white transition-all cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-                <circle cx="8.5" cy="8.5" r="1.5" />
-                <polyline points="21 15 16 10 5 21" />
-              </svg>
-            </button>
-
             {/* Message Input Field */}
             <input
               type="text"
@@ -910,14 +800,14 @@ export function Vault() {
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               type="submit"
-              disabled={isSending || (!inputVal.trim() && !selectedImage)}
+              disabled={isSending || !inputVal.trim()}
               className={`flex items-center gap-1.5 px-5 py-2.5 rounded-xl font-bold text-xs uppercase tracking-wider transition-all duration-300 ${
-                !isSending && (inputVal.trim() || selectedImage)
+                !isSending && inputVal.trim()
                   ? 'text-black shadow-lg cursor-pointer'
                   : 'text-white/20 bg-white/5 border border-white/5 cursor-not-allowed'
               }`}
               style={
-                inputVal.trim() || selectedImage
+                inputVal.trim()
                   ? {
                       background: `linear-gradient(135deg, ${activePreset.swatch1} 0%, ${activePreset.swatch2} 100%)`,
                       boxShadow: `0 0 20px ${activePreset.badgeBorder}`,

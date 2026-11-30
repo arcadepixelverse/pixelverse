@@ -1457,7 +1457,7 @@ export default function AdminConsole() {
               {(
                 vaultQuota?.providers || [
                   { name: 'groq', requestsUsedToday: 0, dailySafeLimit: 0, cooldownUntil: null },
-                  { name: 'gemini', requestsUsedToday: 0, dailySafeLimit: 0, visionUsedToday: 0, visionDailySafeLimit: 0, cooldownUntil: null },
+                  { name: 'gemini', requestsUsedToday: 0, dailySafeLimit: 0, cooldownUntil: null },
                   { name: 'openrouter', requestsUsedToday: 0, dailySafeLimit: 0, cooldownUntil: null },
                 ]
               ).map((prov: any) => {
@@ -1470,13 +1470,6 @@ export default function AdminConsole() {
 
                 const cooling =
                   prov.cooldownUntil && new Date(prov.cooldownUntil).getTime() > Date.now()
-
-                const visionPct =
-                  prov.visionDailySafeLimit > 0
-                    ? Math.min(100, Math.round((prov.visionUsedToday / prov.visionDailySafeLimit) * 100))
-                    : 0
-                const visionBarColor = visionPct >= 90 ? 'bg-rose-500' : visionPct >= 70 ? 'bg-amber-400' : 'bg-emerald-500'
-                const visionTextColor = visionPct >= 90 ? 'text-rose-400' : visionPct >= 70 ? 'text-amber-400' : 'text-emerald-400'
 
                 return (
                   <div
@@ -1513,27 +1506,6 @@ export default function AdminConsole() {
                     <div className="text-[10px] text-zinc-500">
                       {pct}% of daily safe limit used
                     </div>
-
-                    {/* Gemini vision sub-budget */}
-                    {prov.name === 'gemini' && (
-                      <div className="space-y-1.5 pt-2 border-t border-zinc-800/80">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-zinc-400">Vision Sub-Budget:</span>
-                          <span className={`font-mono font-bold ${visionTextColor}`}>
-                            {prov.visionUsedToday.toLocaleString()} / {prov.visionDailySafeLimit.toLocaleString()}
-                          </span>
-                        </div>
-                        <div className="w-full bg-zinc-800 h-1.5 rounded-full overflow-hidden">
-                          <div
-                            className={`${visionBarColor} h-full rounded-full transition-all duration-300`}
-                            style={{ width: `${Math.max(2, visionPct)}%` }}
-                          />
-                        </div>
-                        <div className="text-[10px] text-zinc-500">
-                          {visionPct}% of vision safe limit used
-                        </div>
-                      </div>
-                    )}
                   </div>
                 )
               })}

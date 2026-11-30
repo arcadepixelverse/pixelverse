@@ -2,8 +2,7 @@
  * Vault AI Service — quota-aware provider selection, circuit breaking,
  * failover execution, and per-user daily caps for The Vault feature.
  *
- * Provider order (text): Groq → Gemini → OpenRouter
- * Provider order (vision): Gemini only (only provider with vision on free tier)
+ * Provider order (text-only): Groq → Gemini → OpenRouter
  *
  * All quotas persist in Supabase `api_quota_log` (UTC-day buckets, atomic
  * upsert via `increment_api_quota` RPC). Circuit-breaker state is in-memory
@@ -17,7 +16,6 @@ import { supabaseAdmin } from './supabaseAdmin';
 import {
   AI_PROVIDER_LIMITS,
   CIRCUIT_BREAKER,
-  VAULT_LIMITS,
   VAULT_USER_LIMITS,
   type AiProviderName,
 } from './quotaConfig';
@@ -29,29 +27,11 @@ export interface VaultChatMessage {
   role: VaultChatRole;
   content: string;
 }
-export type VaultRequestType = 'text' | 'vision';
-
 export class VaultServiceUnavailableError extends Error {
   readonly code = 'SERVICE_RESTING';
   constructor(message = 'The Vault needs a moment to recharge.') {
     super(message);
     this.name = 'VaultServiceUnavailableError';
-  }
-}
-
-export class VisionQuotaExhaustedError extends Error {
-  readonly code = 'VISION_RESTING';
-  constructor(message = 'Image reading is resting right now — text chat still works though.') {
-    super(message);
-    this.name = 'VisionQuotaExhaustedError';
-  }
-}
-
-export class VaultVisionError extends Error {
-  readonly code = 'VISION_ERROR';
-  constructor(message = 'Image analysis is temporarily unavailable — try sending text only.') {
-    super(message);
-    this.name = 'VaultVisionError';
   }
 }
 
@@ -73,7 +53,6 @@ function utcToday(): string {
 
 interface QuotaRow {
   requests_used: number;
-  vision_requests_used: number;
 }
 
 /** Read today's quota row for a provider. Returns zeros on miss/error. */
@@ -81,17 +60,16 @@ async function getProviderUsage(provider: AiProviderName): Promise<QuotaRow> {
   try {
     const { data, error } = await supabaseAdmin
       .from('api_quota_log')
-      .select('requests_used, vision_requests_used')
+      .select('requests_used')
       .eq('provider', provider)
       .eq('date_utc', utcToday())
       .maybeSingle();
-    if (error || !data) return { requests_used: 0, vision_requests_used: 0 };
+    if (error || !data) return { requests_used: 0 };
     return {
       requests_used: Number(data.requests_used) || 0,
-      vision_requests_used: Number(data.vision_requests_used) || 0,
     };
   } catch {
-    return { requests_used: 0, vision_requests_used: 0 };
+    return { requests_used: 0 };
   }
 }
 
@@ -184,25 +162,12 @@ function dailyLimitFor(provider: AiProviderName): number {
   return AI_PROVIDER_LIMITS[provider].dailySafeLimit;
 }
 
-function visionLimit(): number {
-  return AI_PROVIDER_LIMITS.gemini.visionDailySafeLimit;
-}
-
 /**
- * Returns the ordered list of eligible providers for a request type.
- * Vision → Gemini only (or empty + caller maps to VISION_QUOTA_EXHAUSTED).
- * Text  → Groq → Gemini → OpenRouter, skipping quota-exceeded and
- *         circuit-broken providers.
+ * Returns the ordered list of eligible providers for text chat:
+ * Groq → Gemini → OpenRouter, skipping quota-exceeded and
+ * circuit-broken providers.
  */
-export async function getEligibleProviders(type: VaultRequestType): Promise<AiProviderName[]> {
-  if (type === 'vision') {
-    const usage = await getProviderUsage('gemini');
-    if (usage.requests_used >= dailyLimitFor('gemini')) return [];
-    if (usage.vision_requests_used >= visionLimit()) return [];
-    if (isCoolingDown('gemini')) return [];
-    return ['gemini'];
-  }
-
+async function getEligibleProviders(): Promise<AiProviderName[]> {
   const eligible: AiProviderName[] = [];
   for (const provider of TEXT_PROVIDER_ORDER) {
     if (isCoolingDown(provider)) continue;
@@ -315,28 +280,15 @@ async function callProviderText(provider: AiProviderName, messages: VaultChatMes
 // ── Public API ───────────────────────────────────────────────────────────────
 
 /**
- * Ordered eligible providers for a request type.
- * Throws VisionQuotaExhaustedError when Gemini's vision sub-budget is spent.
- */
-export async function selectProvider(type: VaultRequestType): Promise<AiProviderName[]> {
-  const eligible = await getEligibleProviders(type);
-  if (type === 'vision' && eligible.length === 0) {
-    throw new VisionQuotaExhaustedError();
-  }
-  return eligible;
-}
-
-/**
  * Failover wrapper: tries each eligible provider in order, applies circuit
  * breaker on failure, increments quota log for the provider that succeeded.
  * Throws VaultServiceUnavailableError (Vault-toned, no provider internals).
  */
 export async function callAIWithFailover(
   messages: VaultChatMessage[],
-  type: VaultRequestType = 'text',
   opts: { jsonMode?: boolean } = {}
 ): Promise<string> {
-  const eligible = await selectProvider(type);
+  const eligible = await getEligibleProviders();
   const attempts = eligible.filter(hasKey);
   if (attempts.length === 0) {
     throw new VaultServiceUnavailableError();
@@ -358,67 +310,6 @@ export async function callAIWithFailover(
 
   console.error('[vaultAI] ALL PROVIDERS FAILED:', errors);
   throw new VaultServiceUnavailableError();
-}
-
-/**
- * Gemini Vision call for image analysis — the ONLY vision-capable provider.
- * Enforces the separate vision sub-budget before attempting.
- *
- * Tries active multimodal models in order; if all fail it throws a
- * VaultVisionError so the route can return a structured 503 instead of a 500.
- */
-const GEMINI_VISION_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
-
-export async function callGeminiVision(
-  messages: VaultChatMessage[],
-  imageBase64: string,
-  imageMimeType: string
-): Promise<string> {
-  const eligible = await selectProvider('vision'); // throws VISION_QUOTA_EXHAUSTED
-  if (eligible.length === 0 || !hasKey('gemini')) {
-    throw new VaultServiceUnavailableError();
-  }
-
-  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GOOGLE_GENAI_API_KEY!;
-  const ai = new GoogleGenAI({ apiKey: key });
-  const systemInstruction = messages.find((m) => m.role === 'system')?.content;
-  const historyMsgs = messages.filter((m) => m.role !== 'system').slice(-VAULT_LIMITS.maxHistoryMessages);
-
-  const contents = [
-    ...historyMsgs.map((m) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.content }],
-    })),
-    {
-      role: 'user',
-      parts: [
-        { inlineData: { mimeType: imageMimeType, data: imageBase64 } },
-        { text: 'Please look at this image and respond naturally in the Vault conversation.' },
-      ],
-    },
-  ];
-
-  let lastErr: any;
-  for (const model of GEMINI_VISION_MODELS) {
-    try {
-      const res = await ai.models.generateContent({
-        model,
-        contents,
-        config: { systemInstruction: systemInstruction || undefined, temperature: 0.85 },
-      });
-      const content = res.text?.trim() || '';
-      if (!content) throw new Error('Empty vision response');
-      recordSuccess('gemini');
-      await incrementProviderUsage('gemini', { requests: 1, vision: 1 });
-      return content;
-    } catch (err: any) {
-      lastErr = err;
-      console.error('[Vault Vision Error]:', err?.message || err);
-    }
-  }
-
-  recordFailure('gemini', lastErr);
-  throw new VaultVisionError();
 }
 
 // ── Token-budget history trimming ────────────────────────────────────────────

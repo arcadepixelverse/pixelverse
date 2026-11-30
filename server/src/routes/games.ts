@@ -9,12 +9,9 @@ import { getGameStatus } from '../lib/gameStatus';
 import { isOwnerEmail } from '../lib/owner';
 import {
   callAIWithFailover,
-  callGeminiVision,
   getVaultUserQuota,
   consumeVaultMessage,
   VaultServiceUnavailableError,
-  VisionQuotaExhaustedError,
-  VaultVisionError,
   VaultUserCapExceededError,
   trimHistoryByTokenBudget,
 } from '../lib/vaultAI';
@@ -1080,8 +1077,8 @@ gamesRouter.post(
  * ── 10. The Vault: Empathetic AI Chat ────────────────────────────────────────
  * POST /api/games/vault/chat
  * Protected by quotaGate.
- * Accepts { message, history, imageBase64, mode, context }.
- * Invokes Gemini with Good Bro persona and multimodal vision support.
+ * Accepts { message, history, mode, context }.
+ * Text-only empathetic chat routed through the 3-tier text failover.
  */
 gamesRouter.post(
   ['/vault/chat', '/api/games/vault/chat'],
@@ -1090,7 +1087,7 @@ gamesRouter.post(
   quotaGate,
   async (req: Request, res: Response) => {
     try {
-      const { message, messages, history, overallMode, mode, manualContext, context, imageBase64, imageMimeType } = req.body || {};
+      const { message, messages, history, overallMode, mode, manualContext, context } = req.body || {};
 
       let promptText = typeof message === 'string' ? message : '';
       let rawHistory: Array<{ role: 'user' | 'model' | 'assistant'; content?: string; text?: string }> = Array.isArray(history) ? history : [];
@@ -1127,25 +1124,10 @@ gamesRouter.post(
         }))
       );
 
-      const MAX_IMAGE_B64_LEN = VAULT_LIMITS.maxImageBase64Length;
-      const cleanImage = typeof imageBase64 === 'string'
-        ? imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim()
-        : undefined;
-      const safeImage = cleanImage && cleanImage.length <= MAX_IMAGE_B64_LEN ? cleanImage : undefined;
-      if (cleanImage && !safeImage) {
-        return res.status(413).json({
-          error: 'IMAGE_TOO_LARGE',
-          message: 'Image payload exceeds the 3MB limit.',
-        });
-      }
-      const safeMime = typeof imageMimeType === 'string' && /^image\/(png|jpe?g|webp)$/.test(imageMimeType)
-        ? imageMimeType
-        : 'image/jpeg';
-
-      if (!promptText && !safeImage) {
+      if (!promptText) {
         return res.status(400).json({
           error: 'INVALID_REQUEST',
-          message: 'A message or image is required.',
+          message: 'A message is required.',
         });
       }
 
@@ -1195,17 +1177,11 @@ gamesRouter.post(
       const chatMessages = [
         { role: 'system' as const, content: systemInstruction },
         ...normalizedHistory,
-        { role: 'user' as const, content: promptText || 'Check out this image.' },
+        { role: 'user' as const, content: promptText },
       ];
 
-      let reply: string;
-      if (safeImage) {
-        // Vision → Gemini only (Groq/OpenRouter have no vision on free tier)
-        reply = await callGeminiVision(chatMessages, safeImage, safeMime);
-      } else {
-        // Text → quota-aware 3-tier failover
-        reply = await callAIWithFailover(chatMessages, 'text');
-      }
+      // Text → quota-aware 3-tier failover (Groq → Gemini → OpenRouter)
+      const reply = await callAIWithFailover(chatMessages);
 
       // Consume one Vault message only on successful AI response
       if (!isOwnerReq) {
@@ -1218,12 +1194,6 @@ gamesRouter.post(
       try { vaultInflight.delete(req.user?.id || ''); } catch {}
       if (err instanceof VaultServiceUnavailableError) {
         return res.json({ ok: false, code: 'SERVICE_RESTING', message: err.message, reply: err.message });
-      }
-      if (err instanceof VisionQuotaExhaustedError) {
-        return res.json({ ok: false, code: 'VISION_RESTING', message: err.message, reply: err.message });
-      }
-      if (err instanceof VaultVisionError) {
-        return res.status(503).json({ error: 'VISION_ERROR', message: err.message });
       }
       if (err instanceof VaultUserCapExceededError) {
         return res.json({ ok: true, reply: err.message });

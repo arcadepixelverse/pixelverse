@@ -586,7 +586,7 @@ adminRouter.get('/api-report', async (_req: Request, res: Response) => {
 
 /**
  * GET /api/admin/vault/quota-status
- * Read-only Vault AI telemetry: today's per-provider request/vision budgets,
+ * Read-only Vault AI telemetry: today's per-provider request budgets,
  * in-memory circuit-breaker cooldowns, and today's Vault message volume.
  * Limits are read from quotaConfig.ts (single source of truth) and breaker
  * state from vaultAI.ts (never duplicated here).
@@ -599,18 +599,17 @@ adminRouter.get('/vault/quota-status', async (_req: Request, res: Response) => {
     // 1. Today's per-provider quota rows (defaults to zeros if no row yet)
     const { data: quotaRows, error: quotaErr } = await supabaseAdmin
       .from('api_quota_log')
-      .select('provider, requests_used, vision_requests_used')
+      .select('provider, requests_used')
       .eq('date_utc', today);
 
     if (quotaErr) {
       console.warn('[admin/vault/quota-status] api_quota_log query notice:', quotaErr);
     }
 
-    const quotaMap = new Map<string, { requests: number; vision: number }>();
+    const quotaMap = new Map<string, { requests: number }>();
     (quotaRows || []).forEach((row: any) => {
       quotaMap.set(String(row.provider), {
         requests: Number(row.requests_used) || 0,
-        vision: Number(row.vision_requests_used) || 0,
       });
     });
 
@@ -621,30 +620,19 @@ adminRouter.get('/vault/quota-status', async (_req: Request, res: Response) => {
       requestsUsedToday: number;
       dailySafeLimit: number;
       cooldownUntil: string | null;
-      visionUsedToday?: number;
-      visionDailySafeLimit?: number;
     };
 
     const providers: ProviderStatus[] = PROVIDERS.map((name) => {
       const limits = AI_PROVIDER_LIMITS[name];
-      const usage = quotaMap.get(name) || { requests: 0, vision: 0 };
+      const usage = quotaMap.get(name) || { requests: 0 };
       const breaker: CircuitBreakerStatus | undefined = breakers[name];
 
-      const base: ProviderStatus = {
+      return {
         name,
         requestsUsedToday: usage.requests,
         dailySafeLimit: limits.dailySafeLimit,
         cooldownUntil: breaker?.cooldownUntil ?? null,
       };
-
-      if (name === 'gemini') {
-        return {
-          ...base,
-          visionUsedToday: usage.vision,
-          visionDailySafeLimit: AI_PROVIDER_LIMITS.gemini.visionDailySafeLimit,
-        };
-      }
-      return base;
     });
 
     // 2. Today's Vault message volume (sum + distinct users)
