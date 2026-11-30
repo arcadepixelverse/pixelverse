@@ -14,6 +14,7 @@ import {
   consumeVaultMessage,
   VaultServiceUnavailableError,
   VisionQuotaExhaustedError,
+  VaultVisionError,
   VaultUserCapExceededError,
   trimHistoryByTokenBudget,
 } from '../lib/vaultAI';
@@ -1220,6 +1221,9 @@ gamesRouter.post(
       }
       if (err instanceof VisionQuotaExhaustedError) {
         return res.json({ ok: false, code: 'VISION_RESTING', message: err.message, reply: err.message });
+      }
+      if (err instanceof VaultVisionError) {
+        return res.status(503).json({ error: 'VISION_ERROR', message: err.message });
       }
       if (err instanceof VaultUserCapExceededError) {
         return res.json({ ok: true, reply: err.message });

@@ -47,6 +47,14 @@ export class VisionQuotaExhaustedError extends Error {
   }
 }
 
+export class VaultVisionError extends Error {
+  readonly code = 'VISION_ERROR';
+  constructor(message = 'Image analysis is temporarily unavailable — try sending text only.') {
+    super(message);
+    this.name = 'VaultVisionError';
+  }
+}
+
 export class VaultUserCapExceededError extends Error {
   readonly code = 'USER_CAP_REACHED';
   constructor(
@@ -355,7 +363,12 @@ export async function callAIWithFailover(
 /**
  * Gemini Vision call for image analysis — the ONLY vision-capable provider.
  * Enforces the separate vision sub-budget before attempting.
+ *
+ * Tries active multimodal models in order; if all fail it throws a
+ * VaultVisionError so the route can return a structured 503 instead of a 500.
  */
+const GEMINI_VISION_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+
 export async function callGeminiVision(
   messages: VaultChatMessage[],
   imageBase64: string,
@@ -379,28 +392,33 @@ export async function callGeminiVision(
     {
       role: 'user',
       parts: [
-        { inlineData: { data: imageBase64, mimeType: imageMimeType } },
+        { inlineData: { mimeType: imageMimeType, data: imageBase64 } },
         { text: 'Please look at this image and respond naturally in the Vault conversation.' },
       ],
     },
   ];
 
-  try {
-    const res = await ai.models.generateContent({
-      model: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
-      contents,
-      config: { systemInstruction: systemInstruction || undefined, temperature: 0.85 },
-    });
-    const content = res.text?.trim() || '';
-    if (!content) throw new Error('Empty vision response');
-    recordSuccess('gemini');
-    await incrementProviderUsage('gemini', { requests: 1, vision: 1 });
-    return content;
-  } catch (err: any) {
-    recordFailure('gemini', err);
-    console.warn('[vaultAI] Gemini vision failed:', String(err?.message || err).slice(0, 200));
-    throw new VaultServiceUnavailableError();
+  let lastErr: any;
+  for (const model of GEMINI_VISION_MODELS) {
+    try {
+      const res = await ai.models.generateContent({
+        model,
+        contents,
+        config: { systemInstruction: systemInstruction || undefined, temperature: 0.85 },
+      });
+      const content = res.text?.trim() || '';
+      if (!content) throw new Error('Empty vision response');
+      recordSuccess('gemini');
+      await incrementProviderUsage('gemini', { requests: 1, vision: 1 });
+      return content;
+    } catch (err: any) {
+      lastErr = err;
+      console.error('[Vault Vision Error]:', err?.message || err);
+    }
   }
+
+  recordFailure('gemini', lastErr);
+  throw new VaultVisionError();
 }
 
 // ── Token-budget history trimming ────────────────────────────────────────────

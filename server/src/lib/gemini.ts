@@ -750,13 +750,13 @@ export async function generateVaultResponse(
   if (imageBase64) {
     const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     if (geminiKey) {
-      try {
-        const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim();
+      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '').trim();
+      if (cleanBase64) {
         const ai = new GoogleGenAI({ apiKey: geminiKey });
-        const parts: any[] = [{ text: userMessageText }];
-        if (cleanBase64) {
-          parts.push({ inlineData: { data: cleanBase64, mimeType: imageMimeType || 'image/jpeg' } });
-        }
+        const parts: any[] = [
+          { inlineData: { mimeType: imageMimeType || 'image/jpeg', data: cleanBase64 } },
+          { text: userMessageText },
+        ];
         const contents = [
           ...history.slice(-10).map((h) => ({
             role: h.role === 'model' || h.role === 'assistant' ? 'model' : 'user',
@@ -764,14 +764,18 @@ export async function generateVaultResponse(
           })),
           { role: 'user', parts },
         ];
-        const res = await ai.models.generateContent({
-          model: process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite',
-          contents,
-          config: { systemInstruction, temperature: 0.85 },
-        });
-        if (res.text?.trim()) return res.text.trim();
-      } catch (err) {
-        console.warn('[Vault] Gemini vision attempt failed, falling back to text engine:', err);
+        for (const model of ['gemini-2.5-flash', 'gemini-2.0-flash']) {
+          try {
+            const res = await ai.models.generateContent({
+              model,
+              contents,
+              config: { systemInstruction, temperature: 0.85 },
+            });
+            if (res.text?.trim()) return res.text.trim();
+          } catch (err: any) {
+            console.error('[Vault Vision Error]:', err?.message || err);
+          }
+        }
       }
     }
   }

@@ -62,8 +62,10 @@ app.use((0, cors_1.default)({
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization']
 }));
-app.use(express_1.default.json());
-app.use(express_1.default.urlencoded({ extended: true }));
+// Body limits must exceed the max base64 image payload (VAULT_LIMITS.maxImageBase64Length ≈ 4.2MB)
+// so Vault vision requests aren't rejected by body-parser before reaching the route.
+app.use(express_1.default.json({ limit: '8mb' }));
+app.use(express_1.default.urlencoded({ extended: true, limit: '8mb' }));
 // Bot/spam throttle — skips /api/admin/* so the overlord console stays unblocked
 app.use(rateLimit_2.abuseRateLimit);
 // Global no-cache headers (prevents proxy, CDN, and browser caching)
@@ -268,10 +270,23 @@ app.use((_req, res) => {
     res.status(404).json({ error: 'Route not found' });
 });
 // ── Global error handler ──────────────────────────────────────────────────────
+// Honors body-parser / http-errors status codes (e.g. 413 payload too large)
+// instead of masking every error as a 500.
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 app.use((err, _req, res, _next) => {
-    console.error('[ERROR]', err.message);
-    res.status(500).json({ error: 'Internal server error' });
+    const status = typeof err?.status === 'number' ? err.status
+        : typeof err?.statusCode === 'number' ? err.statusCode
+            : 500;
+    console.error('[ERROR]', err?.message || err);
+    if (status === 413 || err?.type === 'entity.too.large') {
+        return res.status(413).json({
+            error: 'PAYLOAD_TOO_LARGE',
+            message: 'That image is too large to process. Try a smaller image.',
+        });
+    }
+    return res.status(status).json({
+        error: status >= 500 ? 'Internal server error' : (err?.message || 'Request error'),
+    });
 });
 // ── Start ─────────────────────────────────────────────────────────────────────
 app.listen(PORT, () => {

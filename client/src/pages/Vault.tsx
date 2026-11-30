@@ -405,7 +405,15 @@ export function Vault() {
       }
 
       if (!res.ok) {
-        throw new Error(`Server returned status ${res.status}`)
+        const errData = await res.json().catch(() => ({}))
+        const errorMsg: VaultMessage = {
+          id: `ai-${Date.now()}`,
+          sender: 'ai',
+          text: errData?.message || `The server couldn't process that right now (error ${res.status}). Please try again.`,
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        }
+        setMessages((prev) => [...prev, errorMsg])
+        return
       }
 
       const data = await res.json()
