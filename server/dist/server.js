@@ -60,7 +60,10 @@ app.use((0, cors_1.default)({
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization']
+    allowedHeaders: ['Content-Type', 'Authorization'],
+    // Expose the single-use play-session header so cross-origin clients can
+    // capture it for leaderboard score submission (without this, browsers hide it)
+    exposedHeaders: ['X-Play-Session-Id']
 }));
 // Body limits must exceed the max base64 image payload (VAULT_LIMITS.maxImageBase64Length ≈ 4.2MB)
 // so Vault vision requests aren't rejected by body-parser before reaching the route.
