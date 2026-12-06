@@ -96,6 +96,10 @@ export function HigherLower() {
   const fetchQuestions = useCallback(async (selectedDiff?: Difficulty) => {
     const diff = selectedDiff || difficultyRef.current
     hasSubmittedScore.current = false
+    // A replay must never reuse the previous round's (already consumed)
+    // play session, otherwise the leaderboard POST 403s. A fresh session is
+    // issued with this round's questions and replaces this value.
+    setPlaySessionId(null)
     setGameState('loading')
     setFeedback('')
     setSelectedCard(null)
@@ -195,7 +199,7 @@ export function HigherLower() {
         setIsTimeExpired(false)
       }
     }
-  }, [])
+  }, [syncPlaySession])
 
   // Countdown timer per question
   useEffect(() => {

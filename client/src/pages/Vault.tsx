@@ -160,6 +160,7 @@ export function Vault() {
   const [isTyping, setIsTyping] = useState(false)
   const [isSending, setIsSending] = useState(false)
   const sendCooldownUntilRef = useRef<number>(0)
+  const cooldownTimerRef = useRef<number | null>(null)
 
   // ── Staged AI reply reveal ──────────────────────────────────────────────────
   // Only the newest incoming reply is revealed progressively; messages restored
@@ -292,13 +293,17 @@ export function Vault() {
     scrollToBottom()
   }, [messages, isTyping])
 
-  // Clear any in-flight reveal timer on unmount (prevents leaks + setState
-  // on an unmounted component).
+  // Clear any in-flight reveal / cooldown timer on unmount (prevents leaks and
+  // setState calls on an unmounted component).
   useEffect(() => {
     return () => {
       if (revealTimerRef.current !== null) {
         window.clearInterval(revealTimerRef.current)
         revealTimerRef.current = null
+      }
+      if (cooldownTimerRef.current !== null) {
+        window.clearTimeout(cooldownTimerRef.current)
+        cooldownTimerRef.current = null
       }
     }
   }, [])
@@ -427,7 +432,11 @@ export function Vault() {
     } finally {
       // Keep "thinking…" visible through an 800ms cooldown window, then release
       sendCooldownUntilRef.current = Date.now() + 800
-      setTimeout(() => {
+      if (cooldownTimerRef.current !== null) {
+        window.clearTimeout(cooldownTimerRef.current)
+      }
+      cooldownTimerRef.current = window.setTimeout(() => {
+        cooldownTimerRef.current = null
         setIsTyping(false)
         setIsSending(false)
       }, 800)
@@ -533,8 +542,8 @@ export function Vault() {
       <div ref={spotlightRef} aria-hidden="true" style={spotlightStyle} />
 
       {/* ── 3. Top Header Bar (relative z-20) ─────────────────────────────── */}
-      <header className="relative z-20 w-full max-w-4xl mx-auto px-4 py-4 sm:px-6 flex items-center justify-between border-b border-white/[0.08] backdrop-blur-md">
-        <div className="flex items-center gap-3">
+      <header className="relative z-20 w-full max-w-4xl mx-auto px-4 py-4 sm:px-6 flex flex-wrap items-center justify-between gap-y-2 border-b border-white/[0.08] backdrop-blur-md">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <Link
             to="/"
             className="group flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-white/10 hover:border-white/30 bg-white/[0.03] hover:bg-white/[0.08] text-xs font-semibold tracking-wider uppercase text-white/60 hover:text-white transition-all cursor-pointer"
@@ -557,12 +566,12 @@ export function Vault() {
               🔒
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-sm sm:text-base font-black tracking-widest uppercase text-white drop-shadow-sm">
                   THE VAULT
                 </h1>
                 {/* Mode pill selector — single shared highlight driven by layoutId */}
-                <div className="flex items-center gap-1 rounded-full border border-white/10 bg-black/30 p-0.5">
+                <div className="flex flex-wrap items-center gap-1 rounded-full border border-white/10 bg-black/30 p-0.5">
                   {VAULT_MODES.map((m) => {
                     const active = overallMode === m.id
                     return (

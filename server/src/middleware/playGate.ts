@@ -74,6 +74,26 @@ export interface PlaySession {
 // In-memory store for active, single-use play sessions
 export const activePlaySessions = new Map<string, PlaySession>();
 
+/**
+ * Issues a single-use, 30-minute play session bound to the user + canonical
+ * game id and registers it for anti-cheat validation. Shared by the owner
+ * bypass, pure-arcade, and AI-game branches so session lifetime and binding
+ * can never drift between them.
+ */
+function issuePlaySession(userId: string, gameId: string): string {
+  const sessionId = `ps_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+  const createdAt = Date.now();
+  activePlaySessions.set(sessionId, {
+    sessionId,
+    userId,
+    gameId,
+    createdAt,
+    expiresAt: createdAt + SESSION_TTL_MS,
+    consumed: false,
+  });
+  return sessionId;
+}
+
 // Cleanup expired sessions every 15 minutes
 setInterval(() => {
   const now = Date.now();
@@ -179,15 +199,7 @@ export async function playGate(req: Request, res: Response, next: NextFunction) 
 
   // ── Supreme Owner Bypass (Unlimited plays, 0 orb cost, issues valid anti-cheat session) ──
   if (isOwnerEmail(req.user?.email)) {
-    const sessionId = `ps_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-    activePlaySessions.set(sessionId, {
-      sessionId,
-      userId,
-      gameId,
-      createdAt: Date.now(),
-      expiresAt: Date.now() + SESSION_TTL_MS,
-      consumed: false,
-    });
+    const sessionId = issuePlaySession(userId, gameId);
 
     (req as any).playSession = {
       playSessionId: sessionId,
@@ -232,15 +244,7 @@ export async function playGate(req: Request, res: Response, next: NextFunction) 
 
       // ── Pure Arcade Games (0 Orbs, Unlimited Plays) ────────────────────────
       if (isPureArcade) {
-        const sessionId = `ps_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-        activePlaySessions.set(sessionId, {
-          sessionId,
-          userId,
-          gameId,
-          createdAt: Date.now(),
-          expiresAt: Date.now() + SESSION_TTL_MS,
-          consumed: false,
-        });
+        const sessionId = issuePlaySession(userId, gameId);
 
         const remaining = Math.max(0, dailyLimit - currentDailyPlays);
 
@@ -312,15 +316,7 @@ export async function playGate(req: Request, res: Response, next: NextFunction) 
       }
 
       // 4. Issue single-use play session
-      const sessionId = `ps_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-      activePlaySessions.set(sessionId, {
-        sessionId,
-        userId,
-        gameId,
-        createdAt: Date.now(),
-        expiresAt: Date.now() + SESSION_TTL_MS,
-        consumed: false,
-      });
+      const sessionId = issuePlaySession(userId, gameId);
 
       const remaining = Math.max(0, dailyLimit - nextDaily);
 

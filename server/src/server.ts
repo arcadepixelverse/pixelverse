@@ -63,10 +63,11 @@ app.use(cors({
   exposedHeaders: ['X-Play-Session-Id']
 }));
 
-// Body limits must exceed the max base64 image payload (VAULT_LIMITS.maxImageBase64Length ≈ 4.2MB)
-// so Vault vision requests aren't rejected by body-parser before reaching the route.
-app.use(express.json({ limit: '8mb' }));
-app.use(express.urlencoded({ extended: true, limit: '8mb' }));
+// The Vault is text-only, so a tight JSON ceiling is plenty for the largest
+// legitimate payload (chat message + bounded history + manual context) while
+// rejecting oversized bodies before they reach any route handler.
+app.use(express.json({ limit: '512kb' }));
+app.use(express.urlencoded({ extended: true, limit: '512kb' }));
 
 // Bot/spam throttle — skips /api/admin/* so the overlord console stays unblocked
 app.use(abuseRateLimit);

@@ -337,7 +337,7 @@ export function Dashboard() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gameStatus])
+  }, [gameStatus, isOwner])
 
   const handleSignOut = async () => {
     await signOut()

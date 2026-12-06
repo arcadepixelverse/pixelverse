@@ -40,21 +40,29 @@ adminRouter.get('/stats', async (_req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split('T')[0];
 
-    // 1. Total users
-    const { data: usersData, error: usersErr } = await supabaseAdmin.auth.admin.listUsers({
-      perPage: 1000,
-    });
+    // 1–4. All reads are independent — issue them together instead of
+    // paying four sequential round trips on every console refresh.
+    const [
+      usersRes,
+      usageRes,
+      gameStatus,
+      maintenance_mode,
+      profilesRes,
+    ] = await Promise.all([
+      supabaseAdmin.auth.admin.listUsers({ perPage: 1000 }),
+      supabaseAdmin.from('daily_usage').select('ai_calls_count').eq('usage_date', today),
+      getGameStatus(),
+      getMaintenanceMode(),
+      supabaseAdmin.from('profiles').select('daily_plays, total_plays'),
+    ]);
+
+    const { data: usersData, error: usersErr } = usersRes;
     if (usersErr) {
       console.warn('[admin/stats] Error listing users:', usersErr);
     }
     const totalUsers = usersData?.users?.length || 0;
 
-    // 2. Total AI calls today
-    const { data: usageData, error: usageErr } = await supabaseAdmin
-      .from('daily_usage')
-      .select('ai_calls_count')
-      .eq('usage_date', today);
-
+    const { data: usageData, error: usageErr } = usageRes;
     if (usageErr) {
       console.warn('[admin/stats] Error fetching daily_usage:', usageErr);
     }
@@ -64,16 +72,7 @@ adminRouter.get('/stats', async (_req: Request, res: Response) => {
       0
     );
 
-    // 3. Current game status & maintenance mode
-    const [gameStatus, maintenance_mode] = await Promise.all([
-      getGameStatus(),
-      getMaintenanceMode(),
-    ]);
-
-    // 4. Total plays today
-    const { data: profilesData } = await supabaseAdmin
-      .from('profiles')
-      .select('daily_plays, total_plays');
+    const { data: profilesData } = profilesRes;
 
     const totalPlaysToday = (profilesData || []).reduce(
       (sum, p) => sum + (Number(p.daily_plays) || 0),
@@ -185,21 +184,26 @@ adminRouter.get('/users', async (_req: Request, res: Response) => {
   try {
     const today = new Date().toISOString().split('T')[0];
 
-    // 1. Fetch users from Supabase Auth (all registered accounts)
-    const { data: usersData, error: usersErr } = await supabaseAdmin.auth.admin.listUsers({
-      perPage: 1000,
-    });
+    // 1–3. Auth users, today's usage and profiles are independent reads, so
+    // run them concurrently instead of strung together.
+    const [usersRes, usageRes, profilesRes] = await Promise.all([
+      supabaseAdmin.auth.admin.listUsers({ perPage: 1000 }),
+      supabaseAdmin
+        .from('daily_usage')
+        .select('user_id, ai_calls_count')
+        .eq('usage_date', today),
+      supabaseAdmin
+        .from('profiles')
+        .select('id, is_banned, is_vip, total_plays, daily_plays, last_played_at, username'),
+    ]);
+
+    const { data: usersData, error: usersErr } = usersRes;
     if (usersErr) {
       console.warn('[admin/users] Error listing users:', usersErr);
     }
     const rawUsers = usersData?.users || [];
 
-    // 2. Fetch today's usage for these users
-    const { data: usageData, error: usageErr } = await supabaseAdmin
-      .from('daily_usage')
-      .select('user_id, ai_calls_count')
-      .eq('usage_date', today);
-
+    const { data: usageData, error: usageErr } = usageRes;
     if (usageErr) {
       console.warn('[admin/users] Error querying usage:', usageErr);
     }
@@ -208,11 +212,7 @@ adminRouter.get('/users', async (_req: Request, res: Response) => {
       (usageData || []).map((row) => [row.user_id, Number(row.ai_calls_count) || 0])
     );
 
-    // 3. Fetch profiles (is_banned, total_plays, daily_plays, last_played_at, username)
-    const { data: profilesData, error: profileErr } = await supabaseAdmin
-      .from('profiles')
-      .select('id, is_banned, is_vip, total_plays, daily_plays, last_played_at, username');
-
+    const { data: profilesData, error: profileErr } = profilesRes;
     if (profileErr) {
       console.warn('[admin/users] Error querying profiles:', profileErr);
     }
@@ -259,19 +259,23 @@ adminRouter.get('/users/:id', async (req: Request, res: Response) => {
     }
     const user = userData.user;
 
-    const { data: profile } = await supabaseAdmin
-      .from('profiles')
-      .select('id, is_banned, total_plays, daily_plays, last_played_at')
-      .eq('id', id)
-      .maybeSingle();
-
     const today = new Date().toISOString().split('T')[0];
-    const { data: usageData } = await supabaseAdmin
-      .from('daily_usage')
-      .select('ai_calls_count')
-      .eq('user_id', id)
-      .eq('usage_date', today)
-      .maybeSingle();
+    const [profileRes, usageRes] = await Promise.all([
+      supabaseAdmin
+        .from('profiles')
+        .select('id, is_banned, total_plays, daily_plays, last_played_at')
+        .eq('id', id)
+        .maybeSingle(),
+      supabaseAdmin
+        .from('daily_usage')
+        .select('ai_calls_count')
+        .eq('user_id', id)
+        .eq('usage_date', today)
+        .maybeSingle(),
+    ]);
+
+    const profile = profileRes.data;
+    const usageData = usageRes.data;
 
     return res.json({
       id: user.id,

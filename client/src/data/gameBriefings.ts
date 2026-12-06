@@ -136,7 +136,7 @@ export const GAME_BRIEFINGS: Record<GameId, GameBriefing> = {
     costType: 'ORB',
     howToPlay: [
       'Goal: talk freely with an empathetic AI in vent, advice or just-listen mode.',
-      'Controls: type and send messages, attach images, and tune modes / personalization from the settings panel.',
+      'Controls: type and send messages, switch between Auto / Vent / Advice / Just Listen, and tune personalization from the settings panel.',
       'Pro Tip: use Manual Context mode to set a precise frame so replies stay targeted and consistent.',
     ],
   },

@@ -25,7 +25,6 @@ import {
   TuringDifficulty,
   generateSurvivalScenariosBatch,
   judgeSurvivalAttempt,
-  generateVaultResponse,
   generateWingmanResponse,
 } from '../lib/gemini';
 
@@ -74,53 +73,65 @@ function resolveGameKey(path: string): string | null {
 }
 
 /**
+ * Reads the live kill-switch map once per request. The value is memoized on
+ * `res.locals` for the lifetime of that one request only — every new request
+ * still hits Supabase, so admin kill switches take effect immediately.
+ */
+async function readLiveGameStatus(res: Response): Promise<Record<string, boolean>> {
+  const memo = (res.locals as Record<string, unknown>).pvLiveGameStatus;
+  if (memo && typeof memo === 'object') {
+    return memo as Record<string, boolean>;
+  }
+  const status = await getGameStatus();
+  (res.locals as Record<string, unknown>).pvLiveGameStatus = status;
+  return status;
+}
+
+/**
+ * Live kill-switch gate. Queries Supabase app_settings on every request and is
+ * never cached across requests. It runs before requireAuth on most routes, so
+ * credentials are validated lazily only when an Authorization header is
+ * present; the Supreme Owner keeps access for test mode, everyone else 403s.
+ */
+function enforceKillSwitch(gameKey: string) {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    let gameStatus: Record<string, boolean>;
+    try {
+      gameStatus = await readLiveGameStatus(res);
+    } catch (err) {
+      console.warn(`[killSwitch] Error verifying status for ${gameKey}:`, err);
+      return next();
+    }
+
+    if (gameStatus[gameKey] !== false) {
+      return next();
+    }
+
+    if (!req.headers.authorization) {
+      return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
+    }
+
+    return requireAuth(req, res, () => {
+      if (isOwnerEmail(req.user?.email)) return next();
+      return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
+    });
+  };
+}
+
+/**
  * Route-specific kill-switch middleware.
  * Queries Supabase app_settings on every request without caching.
  */
-export const checkGameStatus = (gameId: string) => async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const gameStatus = await getGameStatus();
-    if (gameStatus[gameId] === false) {
-      // Supreme Owner bypass: this middleware runs before requireAuth, so
-      // authenticate lazily only when a token is present. Non-owners still 403.
-      if (!req.headers.authorization) {
-        return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
-      }
-      return requireAuth(req, res, () => {
-        if (isOwnerEmail(req.user?.email)) return next();
-        return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
-      });
-    }
-  } catch (err) {
-    console.warn(`[checkGameStatus] Error verifying status for ${gameId}:`, err);
-  }
-  next();
-};
+export const checkGameStatus = (gameId: string) => enforceKillSwitch(gameId);
 
 // ── Global Kill Switch Check (before quotaGate) ──────────────────────────────
-gamesRouter.use(async (req: Request, res: Response, next: NextFunction) => {
+gamesRouter.use((req: Request, res: Response, next: NextFunction) => {
   const gameKey = resolveGameKey(req.path || req.originalUrl || '');
   if (!gameKey) {
     return next();
   }
 
-  try {
-    const gameStatus = await getGameStatus();
-    if (gameStatus[gameKey] === false) {
-      // Supreme Owner bypass (lazy auth — this runs before per-route requireAuth)
-      if (!req.headers.authorization) {
-        return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
-      }
-      return requireAuth(req, res, () => {
-        if (isOwnerEmail(req.user?.email)) return next();
-        return res.status(403).json({ error: 'GAME_DISABLED', message: 'This game is offline.' });
-      });
-    }
-  } catch (err) {
-    console.warn('[gameStatusMiddleware] Error verifying game status:', err);
-  }
-
-  next();
+  return enforceKillSwitch(gameKey)(req, res, next);
 });
 
 function handleGameError(res: Response, routeName: string, err: any, defaultMsg: string) {
@@ -975,8 +986,10 @@ gamesRouter.post(
         if (refetch.data && refetch.data.length > 0) {
           scenarios = refetch.data;
         } else {
-          // If DB insert didn't reflect yet, use first generated scenario
-          return res.json(generated10[0]);
+          // If the insert hasn't reflected yet, fall back to the freshly
+          // generated scenario but keep it in the normal response path so the
+          // client still receives playSessionId + quota fields.
+          scenarios = [generated10[0] as any];
         }
       }
 

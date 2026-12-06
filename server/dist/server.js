@@ -65,10 +65,11 @@ app.use((0, cors_1.default)({
     // capture it for leaderboard score submission (without this, browsers hide it)
     exposedHeaders: ['X-Play-Session-Id']
 }));
-// Body limits must exceed the max base64 image payload (VAULT_LIMITS.maxImageBase64Length ≈ 4.2MB)
-// so Vault vision requests aren't rejected by body-parser before reaching the route.
-app.use(express_1.default.json({ limit: '8mb' }));
-app.use(express_1.default.urlencoded({ extended: true, limit: '8mb' }));
+// The Vault is text-only, so a tight JSON ceiling is plenty for the largest
+// legitimate payload (chat message + bounded history + manual context) while
+// rejecting oversized bodies before they reach any route handler.
+app.use(express_1.default.json({ limit: '512kb' }));
+app.use(express_1.default.urlencoded({ extended: true, limit: '512kb' }));
 // Bot/spam throttle — skips /api/admin/* so the overlord console stays unblocked
 app.use(rateLimit_2.abuseRateLimit);
 // Global no-cache headers (prevents proxy, CDN, and browser caching)

@@ -226,6 +226,9 @@ export function TuringTest() {
   // Fetch rounds for chosen difficulty
   const fetchRounds = async (selectedDifficulty: DifficultyMode = difficulty) => {
     hasSubmittedScore.current = false
+    // Drop the previous round's consumed session so a replay or fallback deck
+    // can never submit against a stale playSessionId (which 403s).
+    setPlaySessionId(null)
     setErrorMsg(null)
     setDifficulty(selectedDifficulty)
     setGameState('loading')

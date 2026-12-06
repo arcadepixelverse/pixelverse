@@ -41,6 +41,8 @@ export function Leaderboard({ isOpen, onClose }: LeaderboardProps) {
   const [loading, setLoading] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Bumped by "Retry Connection" so the fetch effect re-runs for the same tab
+  const [reloadKey, setReloadKey] = useState(0)
 
   // Fetch only when modal is open and on activeTab change
   useEffect(() => {
@@ -76,7 +78,7 @@ export function Leaderboard({ isOpen, onClose }: LeaderboardProps) {
     return () => {
       isMounted = false
     }
-  }, [isOpen, activeTab])
+  }, [isOpen, activeTab, reloadKey])
 
   const handleDeleteScore = async (entryId?: string) => {
     if (!entryId) return
@@ -201,7 +203,7 @@ export function Leaderboard({ isOpen, onClose }: LeaderboardProps) {
                   <p className="text-sm text-rose-400 font-mono mb-2">⚠️ {error}</p>
                   <button
                     type="button"
-                    onClick={() => setActiveTab(activeTab)}
+                    onClick={() => setReloadKey((k) => k + 1)}
                     className="text-xs font-mono text-cyan-400 hover:underline uppercase"
                   >
                     Retry Connection

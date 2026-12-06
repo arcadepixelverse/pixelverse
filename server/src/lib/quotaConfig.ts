@@ -50,6 +50,4 @@ export const VAULT_LIMITS = {
   historyTokenBudget: 2000,
   /** Hard cap on history entries before token trimming (safety bound) */
   maxHistoryMessages: 40,
-  /** Max base64 image payload (~3MB binary) */
-  maxImageBase64Length: 4_200_000,
 } as const;

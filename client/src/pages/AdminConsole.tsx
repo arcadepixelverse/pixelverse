@@ -1,4 +1,4 @@
-import { Component, useState, useEffect, useCallback, type ReactNode, type ErrorInfo } from 'react'
+import { Component, useState, useEffect, useCallback, useRef, type ReactNode, type ErrorInfo } from 'react'
 import { Link } from 'react-router-dom'
 import { apiFetch, getApiErrorMessage } from '../lib/apiClient'
 import { useAuth } from '../context/AuthContext'
@@ -125,10 +125,30 @@ export default function AdminConsole() {
   const [actionLoading, setActionLoading] = useState<Record<string, boolean>>({})
   const [bannerMessage, setBannerMessage] = useState<{ text: string; isError?: boolean } | null>(null)
 
+  // One shared banner timer: a newer banner replaces the pending dismissal
+  // instead of being cleared early by an older timeout, and it is released
+  // when the console unmounts.
+  const bannerTimerRef = useRef<number | null>(null)
+
   const showBanner = (text: string, isError = false) => {
     setBannerMessage({ text, isError })
-    setTimeout(() => setBannerMessage(null), 4000)
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current)
+    }
+    bannerTimerRef.current = window.setTimeout(() => {
+      bannerTimerRef.current = null
+      setBannerMessage(null)
+    }, 4000)
   }
+
+  useEffect(() => {
+    return () => {
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current)
+        bannerTimerRef.current = null
+      }
+    }
+  }, [])
 
   const safeFetchJson = async (endpoint: string) => {
     const res = await apiFetch(endpoint)

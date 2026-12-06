@@ -29,7 +29,9 @@ export const LEADERBOARD_CACHE_TTL_MS = 300_000; // 5 minutes
 // Generous upper bound — no legitimate round in any game can exceed this
 export const MAX_LEADERBOARD_SCORE = 1_000_000;
 
-// In-memory cache for user email prefixes to prevent redundant auth lookups
+// In-memory cache of full user emails to prevent redundant auth lookups.
+// Stores the complete address (never a pre-masked prefix) so leaderboard
+// reads can still resolve owner/VIP status and mask consistently.
 export const userEmailCache = new Map<string, string>();
 
 /** Helper to mask email for privacy (e.g. alexander -> alex***) */
@@ -221,7 +223,7 @@ leaderboardRouter.post(
 
       const userEmail = req.user!.email;
       if (userEmail) {
-        userEmailCache.set(userId, userEmail.split('@')[0]);
+        userEmailCache.set(userId, userEmail);
       }
 
       // Check if user already has a score record for this game
